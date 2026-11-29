@@ -32,11 +32,12 @@ The catch with keeping a closed laptop awake is heat, especially in a bag. So Li
 </p>
 
 - **Left-click** the icon to flip between *stays awake* and *sleeps normally*.
-- **Right-click** (or <kbd>Ctrl</kbd>-click) for live temperatures, the heat cutoff setting, *Open at Login* and *Quit*.
+- **Right-click** (or <kbd>Ctrl</kbd>-click) for live temperatures, the heat cutoff setting, *Keep Screen On*, *Open at Login* and *Quit*.
 
 ## Features
 
 - ☀️ **One-click toggle** in the menu bar, with no password prompt after the first setup
+- ☕ **Built-in caffeinate.** While it's on, the Mac also won't idle-sleep, and the screen stays on too (turn *Keep Screen On While Awake* off in the menu if you'd rather let it dim)
 - 🌡️ **Heat safety cutoff.** It turns lid-awake off when any of these is true:
   - the CPU goes above your chosen limit: **150%, 200% (default) or 250%** of a normal resting temperature (60 / 80 / 100 °C)
   - the **battery passes 45 °C**, the real risk inside a closed bag
@@ -124,7 +125,7 @@ rm -rf /Applications/LidAwake.app
 
 ## How it's built
 
-- **`LidAwake.swift`** is the whole app, under 400 lines of AppKit. `NSStatusItem` for the icon, `pmset` for the switch, the private-but-stable `IOHIDEventSystemClient` API (loaded with `dlsym`) for temperatures, `ProcessInfo.thermalState` for the system's own heat level, `SMAppService` for the login item.
+- **`LidAwake.swift`** is the whole app, under 400 lines of AppKit. `NSStatusItem` for the icon, `pmset` for the switch, the private-but-stable `IOHIDEventSystemClient` API (loaded with `dlsym`) for temperatures, `ProcessInfo.thermalState` for the system's own heat level, `IOPMAssertion` for the caffeinate-style idle/screen hold, `SMAppService` for the login item.
 - **`MakeIcon.swift`** draws the app icon in code, so there are no design files to maintain.
 - **`build.sh`** builds both, packages the `.app` and installs it.
 
@@ -132,7 +133,7 @@ rm -rf /Applications/LidAwake.app
 
 - Temperature sensors are read on **Apple Silicon**. On Intel Macs the toggle works, but the cutoff falls back to macOS's thermal state only.
 - A closed laptop sheds heat less well than an open one. Keep it on a hard surface where you can, and don't rely on any app as your only protection in a sealed bag.
-- Your Mac's normal **idle** sleep timer still applies. LidAwake only changes what the *lid* does. Use `caffeinate` or Energy settings if you also want to block idle sleep.
+- The caffeinate-style hold lasts only while LidAwake is running; quitting the app releases it. The lid setting itself stays as you left it.
 
 ## License
 

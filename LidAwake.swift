@@ -6,6 +6,7 @@
 
 import AppKit
 import ServiceManagement
+import IOKit.pwr_mgt
 
 // MARK: - Settings
 
@@ -105,6 +106,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var tripNote: String?
     var tripDate: Date?
     var lastSleepAttempt = Date.distantPast
+    var idleHold: IOPMAssertionID?    // like `caffeinate -i`: no idle sleep while on
+    var screenHold: IOPMAssertionID?  // like `caffeinate -d`: screen stays on while on
     var reading: (cpu: Double?, battery: Double?) = (nil, nil)
     let defaults = UserDefaults.standard
 
@@ -113,6 +116,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         set { defaults.set(newValue, forKey: "limitPercent") }
     }
     var cpuLimit: Double { normalCPU * Double(limitPercent) / 100 }
+    var keepScreenOn: Bool {
+        get { defaults.object(forKey: "keepScreenOn") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "keepScreenOn") }
+    }
     var permissionInstalled: Bool { FileManager.default.fileExists(atPath: sudoersFile) }
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -268,7 +275,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if setSleepDisabled(!sleepDisabled, interactive: true), sleepDisabled { tripNote = nil; tripDate = nil }
     }
 
+    /// Hold / release the caffeinate-style assertions so they always match the on/off state.
+    /// Released before a heat cutoff puts the Mac to sleep.
+    func syncHolds() {
+        func hold(_ id: inout IOPMAssertionID?, _ type: String, _ want: Bool) {
+            if want, id == nil {
+                var new = IOPMAssertionID(0)
+                if IOPMAssertionCreateWithName(type as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                               "LidAwake: staying awake" as CFString, &new) == kIOReturnSuccess { id = new }
+            } else if !want, let old = id {
+                IOPMAssertionRelease(old)
+                id = nil
+            }
+        }
+        hold(&idleHold, kIOPMAssertionTypePreventUserIdleSystemSleep, sleepDisabled)
+        hold(&screenHold, kIOPMAssertionTypePreventUserIdleDisplaySleep, sleepDisabled && keepScreenOn)
+    }
+
     func updateIcon() {
+        syncHolds() // every state change ends here, so the holds follow it
         let (badge, tip): (String, String)
         if sleepDisabled {
             (badge, tip) = ("sun.max.fill", "Stays AWAKE when the lid closes — click to turn off")
@@ -328,6 +353,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         m.addItem(safety)
         m.addItem(.separator())
 
+        let screen = m.addItem(withTitle: "Keep Screen On While Awake", action: #selector(toggleScreen), keyEquivalent: "")
+        screen.target = self
+        screen.state = keepScreenOn ? .on : .off
+
         let login = m.addItem(withTitle: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
         login.target = self
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
@@ -342,6 +371,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func setLimit(_ sender: NSMenuItem) { limitPercent = sender.tag; hotChecks = 0 }
+
+    @objc func toggleScreen() { keepScreenOn.toggle(); syncHolds() }
 
     @objc func toggleLogin() {
         let s = SMAppService.mainApp
