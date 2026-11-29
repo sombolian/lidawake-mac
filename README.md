@@ -49,15 +49,25 @@ The catch with keeping a closed laptop awake is heat, especially in a bag. So Li
 
 ## Install
 
-### Download
+### One line (recommended)
+
+Paste this into Terminal. It downloads the latest release into `/Applications` and opens it:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sombolian/lidawake-mac/main/install.sh | bash
+```
+
+### Download manually
 
 1. Grab **LidAwake.zip** from the [latest release](https://github.com/sombolian/lidawake-mac/releases/latest) and unzip it.
 2. Drag **LidAwake.app** into **Applications**.
-3. The app is not notarized by Apple, so the first time, **right-click → Open** (or run this once):
+3. Open it. LidAwake is free and signed locally but not notarized by Apple (that needs a paid developer account), so macOS shows **"LidAwake" Not Opened**. Click **Done**, then either:
+   - open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to the LidAwake message, or
+   - run this once in Terminal:
 
-   ```bash
-   xattr -dr com.apple.quarantine /Applications/LidAwake.app
-   ```
+     ```bash
+     xattr -dr com.apple.quarantine /Applications/LidAwake.app
+     ```
 
 ### Build from source
 
