@@ -21,32 +21,40 @@
 
 ---
 
-LidAwake is a tiny menu bar app with one job: a **one-click switch** for whether your Mac goes to sleep when you close the lid. It's handy for downloads, renders, builds, music or a remote session that should keep going while the laptop is shut.
+LidAwake is a small menu bar app that controls whether your Mac sleeps when you close the lid. One click keeps it running with the lid shut, which is useful for downloads, renders, builds, music or a remote session. Another click puts it back to normal.
 
-The catch with keeping a closed laptop awake is heat, especially in a bag. So LidAwake also watches the temperature. If the Mac gets genuinely hot it **pauses and puts the Mac to sleep**, even with the lid already closed, then **switches back on by itself once it has cooled down**.
+Keeping a closed laptop awake raises one concern: heat, especially in a bag. LidAwake monitors the temperature and pauses when your Mac gets too hot, putting it to sleep even if the lid is already closed. Once the Mac has cooled down, LidAwake turns itself back on.
 
-## The icon tells you what closing the lid will do
+## Menu bar icon
 
 <p align="center">
-  <img src="assets/states.png" width="620" alt="Three icon states: laptop with sun = stays awake, laptop with moon = sleeps normally, laptop with flame = paused for heat">
+  <img src="assets/states.png" width="620" alt="Three icon states: a laptop with a sun means stays awake, with a moon means sleeps normally, with a flame means paused for heat">
 </p>
 
-- **Left-click** the icon to flip between *stays awake* and *sleeps normally*.
-- **Right-click** (or <kbd>Ctrl</kbd>-click) for live temperatures, *Heat Protection* and its cutoff level, *Keep Screen On*, *Open at Login* and *Quit*.
+- **Click** the icon to switch between staying awake and sleeping normally.
+- **Right-click** (or <kbd>Control</kbd>-click) to see temperatures and change settings: Heat Protection, Heat Limit, Keep Screen On While Awake and Open at Login.
 
 ## Features
 
-- ☀️ **One-click toggle** in the menu bar, with no password prompt after the first setup
-- ☕ **Built-in caffeinate.** While it's on, the Mac also won't idle-sleep, and the screen stays on too (turn *Keep Screen On While Awake* off in the menu if you'd rather let it dim)
-- 🌡️ **Heat Protection** (on by default, switchable in the menu). It pauses lid-awake when any of these is true:
-  - the CPU stays above your chosen level: **200%, 225%, 250% (Recommended) or 275%** of its resting temperature (80 / 90 / 100 / 110 °C)
-  - the **battery passes 45 °C**, the real risk inside a closed bag
-  - macOS itself reports **serious** thermal pressure
-- 😴 **Actually goes to sleep.** If the lid is already closed when it pauses, LidAwake sleeps the Mac right away (and retries for a few minutes if something holds it awake), so you never have to open and shut the lid
-- 🔁 **Switches back on by itself** after a minute of being properly cool (15 °C under the cutoff). If it overheats more than 3 times in an hour, it stays off and lets you decide
-- 🧘 **No false alarms.** The heat has to stay over the limit for 30 seconds, so normal bursts of heavy work don't trip it
-- 🔔 **Notifications** when it pauses and when it comes back, plus a log at `~/Library/Logs/LidAwake.log`
-- 🪶 **One Swift file**, no dependencies, no network, no analytics
+**One-click switch.** Turn lid-closed sleep on or off from the menu bar. After a one-time setup, it never asks for your password again.
+
+**Prevents idle sleep too.** While LidAwake is on, your Mac also won't sleep from inactivity, the same as running `caffeinate`. The screen stays on as well, unless you turn off *Keep Screen On While Awake*.
+
+**Heat Protection.** On by default and can be turned off from the menu. LidAwake pauses when any of these happens:
+
+- The CPU stays above your Heat Limit: Strict (80 °C), Cautious (90 °C), Recommended (100 °C) or Maximum (110 °C).
+- The battery reaches 45 °C, the main risk in a closed bag.
+- macOS reports a high system temperature.
+
+**Sleeps with the lid closed.** If the lid is already shut when LidAwake pauses, it puts your Mac to sleep right away. You don't need to open and close the lid.
+
+**Turns back on automatically.** After your Mac has stayed cool for a minute, LidAwake turns itself back on. If it overheats more than three times in an hour, it stays off until you turn it on yourself.
+
+**No false alarms.** Heat has to stay above the limit for 30 seconds, so short bursts of heavy work don't trigger it.
+
+**Notifications and a log.** You're notified when LidAwake pauses and when it comes back on. Each event is also written to `~/Library/Logs/LidAwake.log`.
+
+**Lightweight.** A single Swift file with no dependencies, no network access and no analytics.
 
 ## Install
 
@@ -62,7 +70,7 @@ curl -fsSL https://raw.githubusercontent.com/sombolian/lidawake-mac/main/install
 
 1. Grab **LidAwake.zip** from the [latest release](https://github.com/sombolian/lidawake-mac/releases/latest) and unzip it.
 2. Drag **LidAwake.app** into **Applications**.
-3. Open it. LidAwake is free and signed locally but not notarized by Apple (that needs a paid developer account), so macOS shows **"LidAwake" Not Opened**. Click **Done**, then either:
+3. Open it. LidAwake is signed locally but not notarized by Apple, which requires a paid developer account, so macOS shows **"LidAwake" Not Opened**. Click **Done**, then either:
    - open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to the LidAwake message, or
    - run this once in Terminal:
 
@@ -100,9 +108,9 @@ Every 5 seconds LidAwake reads the Mac's own temperature sensors (the same ones 
 
 | Check | Default limit | Configurable |
 | --- | --- | --- |
-| Hottest CPU/SoC die sensor | 250% of normal (100 °C) | 200% / 225% / **250%** / 275% |
-| Battery | 45 °C | in code (`batteryLimit`) |
-| macOS thermal state | *Serious* or *Critical* | – |
+| Hottest CPU sensor | Recommended, 250% of normal (100 °C) | Strict 200%, Cautious 225%, Recommended 250%, Maximum 275% |
+| Battery | 45 °C | In code (`batteryLimit`) |
+| macOS thermal state | High or Critical | No |
 
 "Normal" (100%) means 40 °C, where an Apple Silicon CPU sits at rest. For reference, measured on an M5 MacBook:
 
@@ -113,14 +121,14 @@ Every 5 seconds LidAwake reads the Mac's own temperature sensors (the same ones 
 | 15 s of heavy work on 4 cores, fans still off | ~73 °C and rising | ~180% |
 | Apple Silicon's own throttling point | ~100–110 °C | 250–275% |
 
-That's why **250% is the recommended level**: the chip is designed to run that hot, so it only trips on heat the Mac can't shed by itself, like a closed laptop working hard in a bag. 200% is for when you'd rather be cautious and don't mind it pausing during heavy work.
+That's why 250% is the recommended limit. Apple Silicon is designed to run at that temperature, so LidAwake only pauses for heat your Mac can't get rid of on its own, such as a closed laptop working hard in a bag. Choose Strict if you'd rather be cautious and don't mind it pausing during heavy work.
 
-If any check stays over the limit for 30 seconds while lid-awake is on, LidAwake:
+If any check stays over its limit for 30 seconds while LidAwake is on, LidAwake:
 
-1. **pauses** lid-awake and releases its caffeinate hold
-2. sends a notification and shows 💻🔥 in the menu bar
-3. puts the Mac to **sleep** if the lid is closed
-4. once it has been cool for a minute, **switches lid-awake back on** and tells you (or choose *Stay Off Instead* in the menu)
+1. Pauses and stops preventing sleep.
+2. Sends a notification and shows the flame icon in the menu bar.
+3. Puts your Mac to sleep if the lid is closed.
+4. Turns back on after your Mac has been cool for a minute, and lets you know. To prevent this, choose *Keep LidAwake Off* in the menu.
 
 ## Uninstall
 
