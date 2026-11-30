@@ -14,14 +14,29 @@ let pmset = "/usr/bin/pmset"
 let sudoBin = "/usr/bin/sudo"
 let sudoersFile = "/etc/sudoers.d/lidawake"
 
-/// What "100%" heat means: this Mac's CPU die sits around 37–40 °C at rest.
+/// What "100%" heat means: the CPU die at rest (~40 °C). Everyday use sits around 55–65 °C (150%),
+/// and a burst of heavy work reaches 80 °C+ (200%) within seconds without the fans even starting.
 let normalCPU = 40.0
+/// CPU cutoff levels in the menu, as % of normal. Apple Silicon is built to run up to about 100 °C under
+/// load and throttles itself beyond that, so 250% only trips on real, sustained heat.
+let cutoffLevels: [(percent: Int, note: String)] = [
+    (200, "Strict, can trip during heavy work"),
+    (225, ""),
+    (250, "Recommended"),
+    (275, "Maximum, the chip's own limit"),
+]
+let recommendedPercent = 250
 /// Battery is the part that suffers in a closed bag; this is a hard limit regardless of the % setting.
 let batteryLimit = 45.0
-/// Interval between heat checks, and how many checks in a row must be over the limit before cutting off
-/// (so a few-second spike doesn't trip it).
 let checkEvery: TimeInterval = 5
-let tripAfterChecks = 3
+/// Over the limit for 30 s in a row before cutting off, so bursts of heavy work don't trip it.
+let tripAfterChecks = 6
+/// Cooled down (CPU 15 °C under the cutoff, battery 5 °C under its limit) for 60 s before switching back on.
+let resumeAfterChecks = 12
+let coolMargin = 15.0
+/// If it overheats again and again, stop switching back on by itself.
+let maxAutoResumesPerHour = 3
+let logFile = NSHomeDirectory() + "/Library/Logs/LidAwake.log"
 
 // MARK: - Shell
 
@@ -103,19 +118,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var item: NSStatusItem!
     var sleepDisabled = false
     var hotChecks = 0
+    var coolChecks = 0
     var tripNote: String?
     var tripDate: Date?
+    var resumePending = false // was on before a heat cutoff: switch back on once cooled
+    var resumeDates: [Date] = []
     var lastSleepAttempt = Date.distantPast
     var idleHold: IOPMAssertionID?    // like `caffeinate -i`: no idle sleep while on
     var screenHold: IOPMAssertionID?  // like `caffeinate -d`: screen stays on while on
     var reading: (cpu: Double?, battery: Double?) = (nil, nil)
     let defaults = UserDefaults.standard
 
+    // New key on purpose: the old "limitPercent" defaulted to a too-strict 200%.
     var limitPercent: Int {
-        get { defaults.object(forKey: "limitPercent") as? Int ?? 200 }
-        set { defaults.set(newValue, forKey: "limitPercent") }
+        get { defaults.object(forKey: "cutoffPercent") as? Int ?? recommendedPercent }
+        set { defaults.set(newValue, forKey: "cutoffPercent") }
     }
     var cpuLimit: Double { normalCPU * Double(limitPercent) / 100 }
+    var heatProtection: Bool {
+        get { defaults.object(forKey: "heatProtection") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "heatProtection") }
+    }
     var keepScreenOn: Bool {
         get { defaults.object(forKey: "keepScreenOn") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "keepScreenOn") }
@@ -156,20 +179,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func tick() {
         reading = Sensors.read()
+        #if TESTHOOKS // build with -D TESTHOOKS: CPU °C is read from $LIDAWAKE_FAKE_CPU (a file) to test cutoff/resume
+        if let f = ProcessInfo.processInfo.environment["LIDAWAKE_FAKE_CPU"],
+           let t = Double((try? String(contentsOfFile: f, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") {
+            reading.cpu = t
+        }
+        #endif
         sleepDisabled = readSleepDisabled()
-        if let reason = tooHotReason() {
-            hotChecks += 1
+        if !heatProtection {
+            hotChecks = 0; coolChecks = 0
+        } else if let reason = tooHotReason() {
+            hotChecks += 1; coolChecks = 0
             if sleepDisabled && hotChecks >= tripAfterChecks { trip(reason) }
         } else {
             hotChecks = 0
+            coolChecks = resumePending && isCooledDown() ? coolChecks + 1 : 0
+            if coolChecks >= resumeAfterChecks { resumeAfterCooling() }
         }
         sleepIfLidClosed()
         updateIcon()
     }
 
+    func isCooledDown() -> Bool {
+        let ts = ProcessInfo.processInfo.thermalState
+        return (reading.cpu ?? 0) < cpuLimit - coolMargin
+            && (reading.battery ?? 0) < batteryLimit - 5
+            && (ts == .nominal || ts == .fair)
+    }
+
     func tooHotReason() -> String? {
         if let c = reading.cpu, c >= cpuLimit {
-            return String(format: "CPU at %.0f°C (%d%% of normal, limit %d%%)", c, Int(c / normalCPU * 100), limitPercent)
+            return String(format: "CPU at %.0f°C (%d%% of normal, cutoff %d%%)", c, Int(c / normalCPU * 100), limitPercent)
         }
         if let b = reading.battery, b >= batteryLimit {
             return String(format: "battery at %.0f°C (limit %.0f°C)", b, batteryLimit)
@@ -185,11 +225,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             notify("Too hot, but couldn't turn off lid-awake", reason + ". Open LidAwake to grant permission.")
             return
         }
-        let time = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short)
-        tripNote = "Auto-turned off at \(time): \(reason)"
+        tripNote = "Paused at \(now()): \(reason)"
         tripDate = Date()
-        notify("Lid-closed awake turned OFF", reason)
+        resumePending = true
+        coolChecks = 0
+        log("cutoff: \(reason)")
+        notify("Too hot: lid-awake paused", reason + ". It switches back on once the Mac cools down.")
         sleepIfLidClosed()
+    }
+
+    func resumeAfterCooling() {
+        resumeDates = resumeDates.filter { Date().timeIntervalSince($0) < 3600 }
+        if resumeDates.count >= maxAutoResumesPerHour {
+            resumePending = false
+            tripNote = "Kept off at \(now()): overheated \(maxAutoResumesPerHour + 1) times within an hour"
+            log("kept off: too many cutoffs in an hour")
+            notify("Lid-awake kept OFF", "It kept overheating. Click the icon to switch it back on yourself.")
+            return
+        }
+        let r = reading
+        guard setSleepDisabled(true, interactive: false) else { return }
+        resumeDates.append(Date())
+        clearTrip()
+        log(String(format: "resumed: cooled to CPU %.0f°C, battery %.0f°C", r.cpu ?? 0, r.battery ?? 0))
+        notify("Cooled down: lid-awake back ON", String(format: "CPU %.0f°C, battery %.0f°C.", r.cpu ?? 0, r.battery ?? 0))
+    }
+
+    func clearTrip() {
+        tripNote = nil
+        tripDate = nil
+        resumePending = false
+        coolChecks = 0
+    }
+
+    func now() -> String { DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short) }
+
+    func log(_ s: String) {
+        let line = ISO8601DateFormatter().string(from: Date()) + "  " + s + "\n"
+        if let h = FileHandle(forWritingAtPath: logFile) { h.seekToEndOfFile(); h.write(Data(line.utf8)); h.closeFile() }
+        else { try? line.write(toFile: logFile, atomically: true, encoding: .utf8) }
     }
 
     /// Lid already shut when we turned the setting off: closing it again isn't possible, so sleep now.
@@ -268,11 +342,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func toggle() {
         sleepDisabled = readSleepDisabled()
-        if !sleepDisabled, let reason = tooHotReason() {
-            alert("Too hot to turn on", "Let the Mac cool down first: \(reason).")
+        let turnOn = !sleepDisabled
+        if turnOn, heatProtection, let reason = tooHotReason() {
+            alert("Too hot to turn on", "Let the Mac cool down first: \(reason). "
+                  + "It will switch on by itself once it's cooler if it was on before.")
             return
         }
-        if setSleepDisabled(!sleepDisabled, interactive: true), sleepDisabled { tripNote = nil; tripDate = nil }
+        // A manual click always wins over a pending auto switch-back.
+        if setSleepDisabled(turnOn, interactive: true) { clearTrip() }
     }
 
     /// Hold / release the caffeinate-style assertions so they always match the on/off state.
@@ -297,8 +374,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let (badge, tip): (String, String)
         if sleepDisabled {
             (badge, tip) = ("sun.max.fill", "Stays AWAKE when the lid closes — click to turn off")
+        } else if resumePending {
+            (badge, tip) = ("flame.fill", "Paused because the Mac got too hot — switches back on once it cools down")
         } else if tripNote != nil {
-            (badge, tip) = ("flame.fill", "Turned off because the Mac got too hot — click to turn back on")
+            (badge, tip) = ("flame.fill", "Kept off because it kept overheating — click to turn back on")
         } else {
             (badge, tip) = ("moon.zzz.fill", "SLEEPS normally when the lid closes — click to keep awake")
         }
@@ -329,7 +408,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         t.target = self
         t.state = sleepDisabled ? .on : .off
 
-        if let tripNote { m.addItem(info("⚠️ " + tripNote)) }
+        if let tripNote {
+            m.addItem(info("⚠️ " + tripNote))
+            if resumePending {
+                m.addItem(info(coolChecks > 0
+                    ? "Cooling down, switching back on in about \(Int(Double(resumeAfterChecks - coolChecks) * checkEvery)) s"
+                    : String(format: "Switches back on below %.0f°C", cpuLimit - coolMargin)))
+                m.addItem(withTitle: "Stay Off Instead", action: #selector(stayOff), keyEquivalent: "").target = self
+            }
+        }
         m.addItem(.separator())
 
         if let c = reading.cpu {
@@ -340,17 +427,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         m.addItem(info("macOS heat level: \(thermalName(ProcessInfo.processInfo.thermalState))"))
 
-        let safety = NSMenuItem(title: "Auto-off when CPU heat is above…", action: nil, keyEquivalent: "")
-        let sub = NSMenu()
-        for p in [150, 200, 250] {
-            let i = sub.addItem(withTitle: String(format: "%d%% of normal (%.0f°C)", p, normalCPU * Double(p) / 100),
-                                action: #selector(setLimit(_:)), keyEquivalent: "")
-            i.target = self
-            i.tag = p
-            i.state = p == limitPercent ? .on : .off
+        m.addItem(.separator())
+
+        let prot = m.addItem(withTitle: "Heat Protection", action: #selector(toggleProtection), keyEquivalent: "")
+        prot.target = self
+        prot.state = heatProtection ? .on : .off
+
+        if heatProtection {
+            let safety = NSMenuItem(title: String(format: "Pause when CPU is above %d%% (%.0f°C)", limitPercent, cpuLimit),
+                                    action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            for level in cutoffLevels {
+                var title = String(format: "%d%% of normal  ·  %.0f°C", level.percent, normalCPU * Double(level.percent) / 100)
+                if !level.note.isEmpty { title += "  —  " + level.note }
+                let i = sub.addItem(withTitle: title, action: #selector(setLimit(_:)), keyEquivalent: "")
+                i.target = self
+                i.tag = level.percent
+                i.state = level.percent == limitPercent ? .on : .off
+            }
+            sub.addItem(.separator())
+            sub.addItem(info(String(format: "Also pauses if the battery reaches %.0f°C", batteryLimit)))
+            safety.submenu = sub
+            m.addItem(safety)
         }
-        safety.submenu = sub
-        m.addItem(safety)
         m.addItem(.separator())
 
         let screen = m.addItem(withTitle: "Keep Screen On While Awake", action: #selector(toggleScreen), keyEquivalent: "")
@@ -373,6 +472,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func setLimit(_ sender: NSMenuItem) { limitPercent = sender.tag; hotChecks = 0 }
 
     @objc func toggleScreen() { keepScreenOn.toggle(); syncHolds() }
+
+    @objc func stayOff() { clearTrip(); updateIcon() }
+
+    @objc func toggleProtection() {
+        heatProtection.toggle()
+        hotChecks = 0
+        log("heat protection \(heatProtection ? "on" : "off")")
+        // Turning protection off while paused for heat: the user wants it on regardless.
+        if !heatProtection, resumePending, setSleepDisabled(true, interactive: true) { clearTrip() }
+        updateIcon()
+    }
 
     @objc func toggleLogin() {
         let s = SMAppService.mainApp
