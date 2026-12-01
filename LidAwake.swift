@@ -42,24 +42,46 @@ let logFile = NSHomeDirectory() + "/Library/Logs/LidAwake.log"
 
 @discardableResult
 func run(_ path: String, _ args: [String]) -> (status: Int32, out: String) {
+    var temporaryPath = Array((NSTemporaryDirectory() + "lidawake-command.XXXXXX").utf8CString)
+    let descriptor = mkstemp(&temporaryPath)
+    guard descriptor >= 0 else { return (-1, "Could not create command output storage.") }
+    _ = unlink(&temporaryPath)
+    let output = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    defer { try? output.close() }
+
     let p = Process()
     p.executableURL = URL(fileURLWithPath: path)
     p.arguments = args
-    let pipe = Pipe()
-    p.standardOutput = pipe
-    p.standardError = pipe
+    p.standardOutput = output
+    p.standardError = output
+    let exited = DispatchSemaphore(value: 0)
+    p.terminationHandler = { _ in exited.signal() }
     do { try p.run() } catch { return (-1, "\(error)") }
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    p.waitUntilExit()
+    let timeout: TimeInterval = path.hasSuffix("/codex") ? 30 : 3
+    if exited.wait(timeout: .now() + timeout) == .timedOut {
+        if p.isRunning { _ = kill(p.processIdentifier, SIGTERM) }
+        if exited.wait(timeout: .now() + 0.2) == .timedOut, p.isRunning {
+            _ = kill(p.processIdentifier, SIGKILL)
+        }
+        return (-1, "Command timed out.")
+    }
+    try? output.seek(toOffset: 0)
+    let data = (try? output.read(upToCount: 1_048_576)) ?? Data()
     return (p.terminationStatus, String(decoding: data, as: UTF8.self))
 }
 
 func readSleepDisabled() -> Bool {
-    for line in run(pmset, ["-g"]).out.split(separator: "\n") {
+    readSleepDisabledState() ?? false
+}
+
+func readSleepDisabledState() -> Bool? {
+    let result = run(pmset, ["-g"])
+    guard result.status == 0 else { return nil }
+    for line in result.out.split(separator: "\n") {
         let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
         if parts.count >= 2, parts[0] == "SleepDisabled" { return parts[1] == "1" }
     }
-    return false
+    return nil
 }
 
 func lidIsClosed() -> Bool {
@@ -128,6 +150,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var screenHold: IOPMAssertionID?  // like `caffeinate -d`: screen stays on while on
     var reading: (cpu: Double?, battery: Double?) = (nil, nil)
     let defaults = UserDefaults.standard
+    lazy var sessions = LidSessions(app: self)
+    lazy var moduleSettings = ModuleSettings(defaults: defaults, sessions: sessions)
+    private var sessionControlStarted = false
 
     // New key on purpose: the old "limitPercent" defaulted to a too-strict 200%.
     var limitPercent: Int {
@@ -185,10 +210,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return
         #endif
 
+        sessionControlStarted = true
+        sessions.start()
+        if ProcessInfo.processInfo.arguments.contains("--show-settings") {
+            moduleSettings.show()
+        }
+
         if sleepDisabled && !permissionInstalled {
             // Already on from outside the app, but we couldn't turn it off when hot. Ask once.
             DispatchQueue.main.async { _ = self.installPermission(thenSet: nil) }
         }
+    }
+
+    func applicationWillTerminate(_ note: Notification) {
+        if sessionControlStarted { sessions.cleanup() }
     }
 
     // MARK: Heat loop
@@ -201,7 +236,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             reading.cpu = t
         }
         #endif
-        sleepDisabled = readSleepDisabled()
+        if let actual = readSleepDisabledState() {
+            let wasDisabled = sleepDisabled
+            sleepDisabled = actual
+            if sessionControlStarted && wasDisabled && !actual { sessions.powerChangedExternally() }
+        }
         if !heatProtection {
             hotChecks = 0; coolChecks = 0
         } else if let reason = tooHotReason() {
@@ -213,6 +252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if coolChecks >= resumeAfterChecks { resumeAfterCooling() }
         }
         sleepIfLidClosed()
+        if sessionControlStarted { sessions.refresh() }
         updateIcon()
     }
 
@@ -245,6 +285,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         tripDate = Date()
         resumePending = true
         coolChecks = 0
+        if sessionControlStarted { sessions.thermalCutoff() }
         log("cutoff: \(reason)")
         notify("LidAwake Paused", reason + ". LidAwake will turn back on when your Mac cools down.")
         sleepIfLidClosed()
@@ -254,6 +295,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         resumeDates = resumeDates.filter { Date().timeIntervalSince($0) < 3600 }
         if resumeDates.count >= maxAutoResumesPerHour {
             resumePending = false
+            if sessionControlStarted { sessions.stopAfterThermalLimit() }
             tripNote = "Turned off at \(now()) after repeated overheating."
             log("kept off: too many cutoffs in an hour")
             notify("LidAwake Turned Off", "Your Mac overheated several times in the last hour. Click the menu bar icon to turn LidAwake back on.")
@@ -300,7 +342,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return installPermission(thenSet: on)
         }
         let r = run(sudoBin, ["-n", pmset, "-a", "disablesleep", on ? "1" : "0"])
-        sleepDisabled = readSleepDisabled()
+        guard let actual = readSleepDisabledState() else { return false }
+        sleepDisabled = actual
         updateIcon()
         if r.status != 0 && interactive { alert("Couldn't Change the Sleep Setting", r.out) }
         return sleepDisabled == on
@@ -358,14 +401,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func toggle() {
         sleepDisabled = readSleepDisabled()
-        let turnOn = !sleepDisabled
-        if turnOn, heatProtection, let reason = tooHotReason() {
-            alert("Your Mac Is Too Hot", "\(reason). Try again once your Mac has cooled down, "
-                  + "or turn off Heat Protection in the menu.")
-            return
-        }
-        // A manual click always wins over a pending auto switch-back.
-        if setSleepDisabled(turnOn, interactive: true) { clearTrip() }
+        if sessions.isArmed { sessions.disarm(interactive: true) }
+        else { sessions.arm(sessions.preferredMode, interactive: true) }
     }
 
     /// Hold / release the caffeinate-style assertions so they always match the on/off state.
@@ -381,8 +418,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 id = nil
             }
         }
-        hold(&idleHold, kIOPMAssertionTypePreventUserIdleSystemSleep, sleepDisabled)
-        hold(&screenHold, kIOPMAssertionTypePreventUserIdleDisplaySleep, sleepDisabled && keepScreenOn)
+        let idle = sessionControlStarted && sessions.openLidHold
+        let displayAllowed = !sessionControlStarted || sessions.displayHold
+        hold(&idleHold, kIOPMAssertionTypePreventUserIdleSystemSleep, sleepDisabled || idle)
+        hold(&screenHold, kIOPMAssertionTypePreventUserIdleDisplaySleep,
+             (sleepDisabled || idle) && keepScreenOn && displayAllowed)
     }
 
     func updateIcon() {
@@ -390,6 +430,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let (badge, tip): (String, String)
         if sleepDisabled {
             (badge, tip) = ("sun.max.fill", "LidAwake is on. Your Mac stays awake when the lid is closed.")
+        } else if sessionControlStarted && sessions.openLidHold {
+            (badge, tip) = ("sun.max.fill", "LidAwake is preventing idle sleep with the lid open.")
         } else if resumePending {
             (badge, tip) = ("flame.fill", "LidAwake is paused because your Mac got too hot. It turns back on when it cools down.")
         } else if tripNote != nil {
@@ -423,6 +465,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let t = m.addItem(withTitle: "Stay Awake When Lid Is Closed", action: #selector(toggle), keyEquivalent: "")
         t.target = self
         t.state = sleepDisabled ? .on : .off
+
+        if sessionControlStarted {
+            for line in sessions.menuLines() { m.addItem(info(line)) }
+            m.addItem(.separator())
+            m.addItem(withTitle: "Finish Agent Work, Then Sleep", action: #selector(armForAgents),
+                      keyEquivalent: "").target = self
+            m.addItem(withTitle: "Finish Jobs, Then Sleep", action: #selector(armForJobs),
+                      keyEquivalent: "").target = self
+            m.addItem(withTitle: "Sleep When Idle", action: #selector(armForIdle),
+                      keyEquivalent: "").target = self
+            m.addItem(withTitle: "Keep Awake Indefinitely With Lid Closed", action: #selector(armIndefinitely),
+                      keyEquivalent: "").target = self
+            addTimers(to: m)
+            m.addItem(withTitle: "Lock Input for Cleaning", action: #selector(cleaningLock),
+                      keyEquivalent: "").target = self
+            m.addItem(withTitle: "Settings…", action: #selector(showSettings),
+                      keyEquivalent: ",").target = self
+        }
 
         if let tripNote {
             m.addItem(info(tripNote))
@@ -484,11 +544,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return i
     }
 
+    private func addTimers(to menu: NSMenu) {
+        let keepAwake = NSMenuItem(title: "Keep Awake With Lid Open", action: nil, keyEquivalent: "")
+        let hold = NSMenu()
+        let titles = [(30, "30 minutes"), (60, "1 hour"), (120, "2 hours"), (240, "4 hours"), (0, "Indefinitely")]
+        for (minutes, title) in titles {
+            let item = hold.addItem(withTitle: title, action: #selector(beginIdleHold(_:)), keyEquivalent: "")
+            item.tag = minutes
+            item.target = self
+        }
+        let cancelHold = hold.addItem(withTitle: "Stop Keep Awake", action: #selector(beginIdleHold(_:)),
+                                      keyEquivalent: "")
+        cancelHold.tag = -1
+        cancelHold.target = self
+        keepAwake.submenu = hold
+        menu.addItem(keepAwake)
+
+        let timer = NSMenuItem(title: "Sleep Timer", action: nil, keyEquivalent: "")
+        let times = NSMenu()
+        for (minutes, title) in [(15, "15 minutes"), (30, "30 minutes"), (60, "1 hour"), (0, "Cancel Sleep Timer")] {
+            let item = times.addItem(withTitle: title, action: #selector(beginSleepTimer(_:)), keyEquivalent: "")
+            item.tag = minutes
+            item.target = self
+        }
+        times.addItem(withTitle: "Custom…", action: #selector(customSleepTimer), keyEquivalent: "").target = self
+        timer.submenu = times
+        menu.addItem(timer)
+    }
+
+    @objc private func armForAgents() { sessions.arm(.agents, interactive: true) }
+    @objc private func armForJobs() { sessions.arm(.jobs, interactive: true) }
+    @objc private func armForIdle() { sessions.arm(.idle, interactive: true) }
+    @objc private func armIndefinitely() { sessions.arm(.indefinite, interactive: true) }
+    @objc private func cleaningLock() { sessions.cleaningLock() }
+    @objc private func showSettings() { moduleSettings.show() }
+    @objc private func beginIdleHold(_ sender: NSMenuItem) {
+        if sender.tag < 0 { sessions.stopKeepAwake() }
+        else { sessions.keepAwake(minutes: sender.tag == 0 ? nil : sender.tag) }
+    }
+    @objc private func beginSleepTimer(_ sender: NSMenuItem) {
+        sessions.setSleepTimer(minutes: sender.tag == 0 ? nil : sender.tag)
+    }
+    @objc private func customSleepTimer() {
+        let dialog = NSAlert()
+        dialog.messageText = "When should your Mac sleep?"
+        let value = NSTextField(frame: NSRect(x: 0, y: 0, width: 150, height: 24))
+        value.placeholderString = "Minutes"
+        dialog.accessoryView = value
+        dialog.addButton(withTitle: "Start Timer")
+        dialog.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        guard dialog.runModal() == .alertFirstButtonReturn else { return }
+        guard let minutes = Int(value.stringValue), (1...1440).contains(minutes) else {
+            alert("Invalid Sleep Timer", "Enter a whole number of minutes from 1 to 1440.")
+            return
+        }
+        sessions.setSleepTimer(minutes: minutes)
+    }
+
     @objc func setLimit(_ sender: NSMenuItem) { limitPercent = sender.tag; hotChecks = 0 }
 
     @objc func toggleScreen() { keepScreenOn.toggle(); syncHolds() }
 
-    @objc func stayOff() { clearTrip(); updateIcon() }
+    @objc func stayOff() { sessions.disarm(interactive: false) }
 
     @objc func toggleProtection() {
         heatProtection.toggle()
@@ -536,6 +654,10 @@ enum Main {
         let delegate = AppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
-        app.run()
+        signal(SIGTERM, SIG_IGN)
+        let stop = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        stop.setEventHandler { app.terminate(nil) }
+        stop.resume()
+        withExtendedLifetime(stop) { app.run() }
     }
 }

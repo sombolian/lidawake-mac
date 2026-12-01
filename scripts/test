@@ -1,0 +1,13 @@
+#!/bin/bash
+set -euo pipefail
+cd -- "$(dirname -- "$0")/.."
+test_dir="$(mktemp -d /tmp/lidawake-tests.XXXXXX)"
+trap 'rm -rf -- "$test_dir"' EXIT
+target="$(uname -m)-apple-macos14.0"
+
+for module in AwakePolicy AgentActivity Automation DeviceModules PowerModules; do
+    swiftc -target "$target" -warnings-as-errors -parse-as-library \
+        "$module.swift" "tests/${module}Tests.swift" -o "$test_dir/$module"
+    "$test_dir/$module"
+done
+zsh -n scripts/lidawake

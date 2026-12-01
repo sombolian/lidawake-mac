@@ -38,11 +38,52 @@ LidAwake monitors your Mac’s temperature and pauses when it gets too hot, even
 - **Click** the icon to switch between staying awake and sleeping normally.
 - **Right-click** (or <kbd>Control</kbd>-click) to see temperatures and change settings: Heat Protection, Heat Limit, Keep Screen On While Awake and Open at Login.
 
-## Features
+## Sleep after Claude Code and Codex finish
+
+The modules and controls below are available in the Apple Silicon beta. [LidAwake 2.0 beta](https://github.com/sombolian/lidawake-mac/releases/tag/v2.0.0-beta.1)
+
+Right-click the menu bar icon and choose **Finish Agent Work, Then Sleep**, then close your MacBook. LidAwake reads the local activity files already written by Claude Code and Codex. It tracks overlapping chats, subagents, and background work when their completion is observable. No hooks or changes to your agent settings are needed.
+
+After the last tracked job finishes, LidAwake waits 60 seconds before requesting sleep. New activity cancels the countdown. If a tracked job has no completion signal, LidAwake shows its status as unavailable and keeps the session awake. **Settings → Agents** controls notifications, automatic arming, and whether a normal click or Option-close should use this mode.
+
+## More ways to keep awake and sleep
+
+- Hold <kbd>Option</kbd> when you close the lid to arm a one-close session. Use the normal menu bar switch once to complete the initial sleep permission setup.
+- Use **Keep Awake With Lid Open**, **Sleep Timer**, **Sleep When Idle**, or **Finish Jobs, Then Sleep** from the menu.
+- Configure a battery budget, AC-only arming, remote login holds, or a rule for an app, Wi-Fi network, time window, or mounted drive in **Settings**.
+- Configure close sounds, muting, cleaning lock, Bluetooth before sleep, drive ejection, and lid Shortcuts under **Power**, **Devices**, and **Automation**. Some controls request macOS permissions the first time you use them.
+- **Agent Screen** can use an existing second display or try to create a virtual one. Use **Check Agent Screen** to verify capture. Agent Screen and Password After Close are available as separate modes.
+- **Sleep Until Reset** needs AC power and a recorded reset time. Codex retry also requires a running local Codex server that supports resuming the identified chat. Home Server rearms after login. Automatic restart after power loss depends on hardware support.
+- Fan Boost is unavailable in this build. LidAwake continues to monitor heat and pause closed-lid sessions when needed.
+
+### Terminal jobs and custom rules
+
+The bundled command exposes local status and manual arming. A local process can be registered by PID so LidAwake waits for it along with reported agent work, Time Machine, and supported command-line downloads. Replace `12345` with the process's actual PID.
+
+```bash
+/Applications/LidAwake.app/Contents/Resources/lidawake status
+/Applications/LidAwake.app/Contents/Resources/lidawake arm
+/Applications/LidAwake.app/Contents/Resources/lidawake register-job 12345
+/Applications/LidAwake.app/Contents/Resources/lidawake disarm
+```
+
+Under **Settings → Automation**, import a JSON rule, preview it, and enable it. This rule holds the Mac awake while backup or download jobs are observed on AC power.
+
+```json
+{
+  "version": 1,
+  "displayName": "Finish jobs on power",
+  "trigger": { "type": "jobsActive" },
+  "conditions": ["onAC"],
+  "actions": ["holdAwake"]
+}
+```
+
+## Core features
 
 **One-click switch.** Turn lid-closed sleep on or off from the menu bar. After a one-time setup, it never asks for your password again.
 
-**Prevents idle sleep too.** While LidAwake is on, your Mac also won't sleep from inactivity, the same as running `caffeinate`. The screen stays on as well, unless you turn off *Keep Screen On While Awake*.
+**Prevents idle sleep too.** While LidAwake is on, it adds an idle sleep assertion similar to `caffeinate -i`. With the lid open, *Keep Screen On While Awake* also prevents display sleep.
 
 **Heat Protection.** On by default and can be turned off from the menu. LidAwake pauses when any of these happens:
 
@@ -52,13 +93,13 @@ LidAwake monitors your Mac’s temperature and pauses when it gets too hot, even
 
 **Sleeps with the lid closed.** If the lid is already shut when LidAwake pauses, it puts your Mac to sleep right away. You don't need to open and close the lid.
 
-**Turns back on automatically.** After your Mac has stayed cool for a minute, LidAwake turns itself back on. If it overheats more than three times in an hour, it stays off until you turn it on yourself.
+**Turns back on automatically.** When macOS is awake and the Mac has stayed cool for a minute, LidAwake can restore the active session. After repeated overheating it stays off until you turn it on yourself.
 
 **No false alarms.** Heat has to stay above the limit for 30 seconds, so short bursts of heavy work don't trigger it.
 
 **Notifications and a log.** You're notified when LidAwake pauses and when it comes back on. Each event is also written to `~/Library/Logs/LidAwake.log`.
 
-**Lightweight.** A single Swift file with no dependencies, no network access and no analytics.
+**Local.** The app runs in the menu bar with no analytics or external dependencies. Agent monitoring uses local files.
 
 ## Install
 
@@ -92,7 +133,7 @@ cd lidawake-mac
 ./build.sh
 ```
 
-`build.sh` draws the icon, compiles the app, signs it locally, installs it to `/Applications/LidAwake.app` and launches it.
+`build.sh` draws the icon, compiles the app, signs it locally, installs it to `/Applications/LidAwake.app` and launches it. Use `./build.sh --build-only` to package the app without replacing the installed copy, and `./scripts/test` to run the test suites.
 
 ## First run: the one-time password
 
@@ -142,12 +183,13 @@ If any check stays over its limit for 30 seconds while LidAwake is on, LidAwake:
 ```bash
 sudo pmset -a disablesleep 0
 sudo rm /etc/sudoers.d/lidawake
+sudo rm -f /etc/sudoers.d/lidawake-modules
 rm -rf /Applications/LidAwake.app
 ```
 
 ## How it's built
 
-- **`LidAwake.swift`** is the whole app, under 400 lines of AppKit. `NSStatusItem` for the icon, `pmset` for the switch, the private-but-stable `IOHIDEventSystemClient` API (loaded with `dlsym`) for temperatures, `ProcessInfo.thermalState` for the system's own heat level, `IOPMAssertion` for the caffeinate-style idle/screen hold, `SMAppService` for the login item.
+- **`LidAwake.swift`** owns the AppKit menu bar app and thermal checks. The session policy combines agent and job activity, power conditions, timers, and manual controls.
 - **`MakeIcon.swift`** draws the app icon in code, so there are no design files to maintain.
 - **`build.sh`** builds both, packages the `.app` and installs it.
 
@@ -169,7 +211,7 @@ Yes. LidAwake can keep the MacBook awake with the lid closed and no external dis
 
 - Temperature sensors are read on **Apple Silicon**. On Intel Macs the toggle works, but the cutoff falls back to macOS's thermal state only.
 - A closed laptop sheds heat less well than an open one. Keep it on a hard surface where you can, and don't rely on any app as your only protection in a sealed bag.
-- The caffeinate-style hold lasts only while LidAwake is running; quitting the app releases it. The lid setting itself stays as you left it.
+- Quitting LidAwake releases its idle assertion and restores lid sleep when LidAwake owns the active session. Before uninstalling, turn off any optional startup preferences you enabled.
 
 ## License
 

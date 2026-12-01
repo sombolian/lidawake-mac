@@ -1,7 +1,11 @@
 #!/bin/zsh
-# Builds LidAwake.app and installs it to /Applications.
+# Builds LidAwake.app. Pass --build-only to leave the installed app alone.
 set -euo pipefail
 cd "${0:A:h}"
+case "${1:-}" in
+  ""|--build-only) ;;
+  *) echo "Usage: ./build.sh [--build-only]" >&2; exit 2 ;;
+esac
 rm -rf build && mkdir -p build/LidAwake.app/Contents/{MacOS,Resources} build/AppIcon.iconset
 
 # Icon (drawn in code by MakeIcon.swift)
@@ -14,7 +18,13 @@ done
 iconutil -c icns build/AppIcon.iconset -o build/LidAwake.app/Contents/Resources/AppIcon.icns
 
 # App
-swiftc -O -parse-as-library LidAwake.swift -o build/LidAwake.app/Contents/MacOS/LidAwake
+target="$(uname -m)-apple-macos14.0"
+xcrun clang -target "$target" -fobjc-arc -Wall -Wextra -Werror -c VirtualDisplay.m -o build/VirtualDisplay.o
+swiftc -O -target "$target" -parse-as-library -import-objc-header VirtualDisplay.h \
+  LidAwake.swift AwakePolicy.swift LidSessions.swift PowerModules.swift ModuleSettings.swift \
+  AgentActivity.swift Automation.swift DeviceModules.swift build/VirtualDisplay.o \
+  -o build/LidAwake.app/Contents/MacOS/LidAwake
+cp scripts/lidawake build/LidAwake.app/Contents/Resources/lidawake
 cat > build/LidAwake.app/Contents/Info.plist <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -26,15 +36,22 @@ cat > build/LidAwake.app/Contents/Info.plist <<'PLIST'
   <key>CFBundleExecutable</key><string>LidAwake</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.2.1</string>
-  <key>CFBundleVersion</key><string>4</string>
+  <key>CFBundleShortVersionString</key><string>2.0.0</string>
+  <key>CFBundleVersion</key><string>5</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSLocationUsageDescription</key><string>LidAwake uses the Wi-Fi name for rules you configure.</string>
+  <key>NSLocationWhenInUseUsageDescription</key><string>LidAwake uses the Wi-Fi name for rules you configure.</string>
 </dict>
 </plist>
 PLIST
 codesign --force --sign - build/LidAwake.app
+
+if [[ "${1:-}" == --build-only ]]; then
+  echo "Built $PWD/build/LidAwake.app"
+  exit 0
+fi
 
 pkill -x LidAwake 2>/dev/null || true
 rm -rf /Applications/LidAwake.app

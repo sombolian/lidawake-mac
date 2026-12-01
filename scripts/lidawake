@@ -1,0 +1,59 @@
+#!/bin/zsh
+set -eu
+
+inbox="$HOME/Library/Application Support/LidAwake-Control"
+status_file="$inbox/status"
+
+usage() {
+    print -u2 "Usage: lidawake arm | disarm | status | register-job PID"
+    exit 2
+}
+
+[[ $# -ge 1 ]] || usage
+case "$1" in
+    arm|disarm|status)
+        [[ $# == 1 ]] || usage
+        command_text="$1"
+        ;;
+    register-job)
+        [[ $# == 2 && "$2" == <2-2147483647> ]] || usage
+        if ! kill -0 "$2" 2>/dev/null; then
+            print -u2 "No accessible process has PID $2."
+            exit 1
+        fi
+        command_text="register-job $2"
+        ;;
+    *)
+        usage
+        ;;
+esac
+
+current_status() {
+    [[ -d "$inbox" && ! -L "$inbox" && -O "$inbox" &&
+       "$(/usr/bin/stat -f '%Lp' "$inbox")" == 700 &&
+       -f "$status_file" && ! -L "$status_file" && -O "$status_file" &&
+       "$(/usr/bin/stat -f '%Lp' "$status_file")" == 600 ]] || return 1
+    local app_pid updated now
+    {
+        IFS= read -r app_pid && IFS= read -r updated || return 1
+        [[ "$app_pid" == <2-2147483647> && "$updated" == <1-9999999999> ]] || return 1
+        now=$(/bin/date +%s)
+        (( now - updated <= 30 && updated <= now + 5 )) || return 1
+        kill -0 "$app_pid" 2>/dev/null || return 1
+        if [[ "$1" == status ]]; then
+            /bin/cat
+        fi
+    } < "$status_file"
+}
+
+if ! current_status "$1"; then
+    print -u2 "LidAwake is not publishing a current status. Open the app and try again."
+    exit 1
+fi
+[[ "$1" != status ]] || exit 0
+
+umask 077
+pending=$(/usr/bin/mktemp "$inbox/.pending.XXXXXXXX")
+trap '/bin/rm -f -- "$pending"' EXIT
+print -r -- "$command_text" > "$pending"
+/bin/mv -- "$pending" "$inbox/${pending##*.}.command"
