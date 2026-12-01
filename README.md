@@ -14,18 +14,19 @@
 
 <p align="center">
   <a href="https://github.com/sombolian/lidawake-mac/releases/latest"><img alt="Download" src="https://img.shields.io/github/v/release/sombolian/lidawake-mac?label=download&color=f08a4b"></a>
+  <a href="https://github.com/sombolian/lidawake-mac/releases/tag/v2.0.0-beta.2"><img alt="Download LidAwake 2.0 beta" src="https://img.shields.io/badge/preview-2.0_beta-5140C8"></a>
   <img alt="macOS 14+" src="https://img.shields.io/badge/macOS-14%2B-3d3f9e">
   <img alt="Apple Silicon" src="https://img.shields.io/badge/Apple%20Silicon-native-1a1c45">
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-lightgrey"></a>
 </p>
 
 <p align="center">
-  <img src="assets/menu.png" width="720" alt="LidAwake menu bar icon with its menu open, showing CPU and battery temperatures">
+  <img src="assets/menu.png" width="352" alt="LidAwake panel showing session mode, agent status, and battery power">
 </p>
 
 ---
 
-LidAwake is a macOS menu bar app that lets you close your MacBook and keep local tasks running. Click the menu bar icon before you close the lid to keep an AI coding session, terminal command, download, render, or SSH session going. Click it again to restore normal sleep.
+LidAwake is a macOS menu bar app that lets you close your MacBook and keep local tasks running. Start a session from the menu bar before closing the lid to keep an AI coding session, terminal command, download, render, or SSH session going. End the session to restore normal sleep.
 
 LidAwake monitors your Mac’s temperature and pauses when it gets too hot, even if the lid is already shut. After the Mac wakes and stays cool, LidAwake can turn itself back on.
 
@@ -35,21 +36,22 @@ LidAwake monitors your Mac’s temperature and pauses when it gets too hot, even
   <img src="assets/states.png" width="620" alt="Three icon states: a laptop with a sun means stays awake, with a moon means sleeps normally, with a flame means paused for heat">
 </p>
 
-- **Click** the icon to switch between staying awake and sleeping normally.
-- **Right-click** (or <kbd>Control</kbd>-click) to see temperatures and change settings: Heat Protection, Heat Limit, Keep Screen On While Awake and Open at Login.
+- **Click** the icon to see the current session, pick a mode, and start or end a session.
+- **Tools** opens the sleep timer, open-lid controls, cleaning lock, and system details. **Activity** shows individual agent runs.
+- **Settings** contains heat protection, battery limits, and the other modules. Right-click the icon for quick session actions and Quit.
 
 ## Sleep after Claude Code and Codex finish
 
-The modules and controls below are available in the Apple Silicon beta. [LidAwake 2.0 beta](https://github.com/sombolian/lidawake-mac/releases/tag/v2.0.0-beta.1)
+The panel and controls below are available in the Apple Silicon beta. [LidAwake 2.0 beta](https://github.com/sombolian/lidawake-mac/releases/tag/v2.0.0-beta.2)
 
-Right-click the menu bar icon and choose **Finish Agent Work, Then Sleep**, then close your MacBook. LidAwake reads the local activity files already written by Claude Code and Codex. It tracks overlapping chats, subagents, and background work when their completion is observable. No hooks or changes to your agent settings are needed.
+Open LidAwake, select **Until agents finish**, click **Start session**, and close your MacBook. LidAwake reads the local activity files already written by Claude Code and Codex. It tracks overlapping chats, subagents, and background work when their completion is observable. No hooks or changes to your agent settings are needed.
 
-After the last tracked job finishes, LidAwake waits 60 seconds before requesting sleep. New activity cancels the countdown. If a tracked job has no completion signal, LidAwake shows its status as unavailable and keeps the session awake. **Settings → Agents** controls notifications, automatic arming, and whether a normal click or Option-close should use this mode.
+After the last tracked job finishes, LidAwake waits 60 seconds before requesting sleep. New activity cancels the countdown. If a tracked job has no completion signal, LidAwake shows its status as unavailable and keeps the session awake. Configure notifications under **Settings → Agents** or set the preferred mode under **Settings → General**.
 
 ## More ways to keep awake and sleep
 
 - Hold <kbd>Option</kbd> when you close the lid to arm a one-close session. Use the normal menu bar switch once to complete the initial sleep permission setup.
-- Use **Keep Awake With Lid Open**, **Sleep Timer**, **Sleep When Idle**, or **Finish Jobs, Then Sleep** from the menu.
+- Use **Tools** for a sleep timer or to keep the Mac awake with the lid open. Choose **Until idle** or **Until jobs finish** from the session mode picker.
 - Configure a battery budget, AC-only arming, remote login holds, or a rule for an app, Wi-Fi network, time window, or mounted drive in **Settings**.
 - Configure close sounds, muting, cleaning lock, Bluetooth before sleep, drive ejection, and lid Shortcuts under **Power**, **Devices**, and **Automation**. Some controls request macOS permissions the first time you use them.
 - **Agent Screen** can use an existing second display or try to create a virtual one. Use **Check Agent Screen** to verify capture. Agent Screen and Password After Close are available as separate modes.
@@ -81,7 +83,7 @@ Under **Settings → Automation**, import a JSON rule, preview it, and enable it
 
 ## Core features
 
-**One-click switch.** Turn lid-closed sleep on or off from the menu bar. After a one-time setup, it never asks for your password again.
+**Menu bar controls.** Start and end lid-closed sessions from the panel. A one-time setup gives LidAwake permission to control lid sleep.
 
 **Prevents idle sleep too.** While LidAwake is on, it adds an idle sleep assertion similar to `caffeinate -i`. With the lid open, *Keep Screen On While Awake* also prevents display sleep.
 
@@ -177,7 +179,7 @@ If any check stays over its limit for 30 seconds while LidAwake is on, LidAwake:
 
 ## Uninstall
 
-1. Right-click the icon → turn off **Open at Login** → **Quit LidAwake**.
+1. Open **Settings → General**, turn off **Open at login**, then right-click the menu bar icon and choose **Quit LidAwake**.
 2. Then run:
 
 ```bash

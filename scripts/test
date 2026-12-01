@@ -10,4 +10,7 @@ for module in AwakePolicy AgentActivity Automation DeviceModules PowerModules; d
         "$module.swift" "tests/${module}Tests.swift" -o "$test_dir/$module"
     "$test_dir/$module"
 done
+swiftc -target "$target" -warnings-as-errors -parse-as-library \
+    AwakePolicy.swift AgentActivity.swift PanelState.swift tests/PanelStateTests.swift -o "$test_dir/PanelState"
+"$test_dir/PanelState"
 zsh -n scripts/lidawake

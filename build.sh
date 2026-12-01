@@ -21,7 +21,7 @@ iconutil -c icns build/AppIcon.iconset -o build/LidAwake.app/Contents/Resources/
 target="$(uname -m)-apple-macos14.0"
 xcrun clang -target "$target" -fobjc-arc -Wall -Wextra -Werror -c VirtualDisplay.m -o build/VirtualDisplay.o
 swiftc -O -target "$target" -parse-as-library -import-objc-header VirtualDisplay.h \
-  LidAwake.swift AwakePolicy.swift LidSessions.swift PowerModules.swift ModuleSettings.swift \
+  LidAwake.swift LidAwakePanel.swift PanelState.swift AwakePolicy.swift LidSessions.swift PowerModules.swift ModuleSettings.swift \
   AgentActivity.swift Automation.swift DeviceModules.swift build/VirtualDisplay.o \
   -o build/LidAwake.app/Contents/MacOS/LidAwake
 cp scripts/lidawake build/LidAwake.app/Contents/Resources/lidawake
@@ -37,7 +37,7 @@ cat > build/LidAwake.app/Contents/Info.plist <<'PLIST'
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>2.0.0</string>
-  <key>CFBundleVersion</key><string>5</string>
+  <key>CFBundleVersion</key><string>6</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>

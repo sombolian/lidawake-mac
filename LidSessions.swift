@@ -557,7 +557,38 @@ final class LidSessions {
         }
     }
 
-    func menuLines() -> [String] {
+    func panelSnapshot() -> LidAwakeSnapshot {
+        var snapshot = LidAwakeSnapshot()
+        if pendingSleep != nil { snapshot.status = .ending }
+        else if app?.sleepDisabled == true { snapshot.status = .armed }
+        else if app?.resumePending == true { snapshot.status = .cooling }
+        else if decision.idleHold { snapshot.status = .open }
+        else if app?.tripNote != nil { snapshot.status = .stoppedForHeat }
+        snapshot.preferredMode = preferredMode
+        snapshot.mode = policy.mode
+        snapshot.sessionReason = pendingSleep?.rawValue ?? decision.reasons.first
+        snapshot.timer = policy.sleepAt
+        snapshot.completion = policy.completionAt
+        snapshot.openUntil = policy.openLidDeadline
+        snapshot.battery = powerSample.battery
+        snapshot.pluggedIn = powerSample.onAC
+        snapshot.batteryBudget = policy.batteryBudget
+        snapshot.batteryUsed = policy.batteryUsed
+        snapshot.thermalState = app?.thermalName(ProcessInfo.processInfo.thermalState) ?? "Unknown"
+        snapshot.cpuTemperature = app?.reading.cpu.map { Int($0.rounded()) }
+        snapshot.batteryTemperature = app?.reading.battery.map { Int($0.rounded()) }
+        snapshot.notice = app?.tripNote ?? statusNotice ?? automationSnapshot?.notices.first
+        if defaults.bool(forKey: "agentStatus") {
+            if let agentSnapshot {
+                snapshot.activity = PanelActivity(runs: agentSnapshot.runs, reliable: agentSnapshot.reliable)
+            } else {
+                snapshot.loadingAgents = true
+            }
+        }
+        return snapshot
+    }
+
+    private func statusLines() -> [String] {
         var lines = decision.reasons
         if let percent = powerSample.battery {
             var battery = "Battery \(percent)%"
@@ -621,7 +652,7 @@ final class LidSessions {
     }
 
     private func publishStatus() {
-        let status = ([app?.sleepDisabled == true ? "LidAwake is armed" : "LidAwake is off"] + menuLines())
+        let status = ([app?.sleepDisabled == true ? "LidAwake is armed" : "LidAwake is off"] + statusLines())
             .joined(separator: "\n")
         let now = Date()
         guard status != lastStatus || now.timeIntervalSince(statusWrittenAt) >= 12 else { return }

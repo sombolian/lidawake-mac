@@ -54,7 +54,7 @@ struct AwakePolicy {
     private var pendingCompletion: SleepReason?
     private var blockedAutomatic: Set<String> = []
     private var previousBattery: Int?
-    private var openLidDeadline: Date?
+    private(set) var openLidDeadline: Date?
 
     mutating func arm(_ mode: AwakeMode, untilOpen: Bool) {
         self.mode = mode

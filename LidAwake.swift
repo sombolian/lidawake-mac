@@ -5,6 +5,7 @@
 // Right-click (or ctrl-click): readings, safety level, login item, quit.
 
 import AppKit
+import SwiftUI
 import ServiceManagement
 import IOKit.pwr_mgt
 
@@ -151,7 +152,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var reading: (cpu: Double?, battery: Double?) = (nil, nil)
     let defaults = UserDefaults.standard
     lazy var sessions = LidSessions(app: self)
-    lazy var moduleSettings = ModuleSettings(defaults: defaults, sessions: sessions)
+    lazy var moduleSettings = ModuleSettings(app: self)
+    private let panel = NSPopover()
+    private let panelModel = LidAwakePanelModel()
     private var sessionControlStarted = false
 
     // New key on purpose: the old "limitPercent" defaulted to a too-strict 200%.
@@ -185,36 +188,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         tick()
         Timer.scheduledTimer(withTimeInterval: checkEvery, repeats: true) { [weak self] _ in self?.tick() }
 
-        #if SCREENSHOT // build with -D SCREENSHOT: pops the menu open for README screenshots
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            if let f = self.item.button?.window?.frame { print("ITEM_FRAME \(Int(f.minX)) \(Int(f.maxX))"); fflush(stdout) }
-            let menu = self.buildMenu()
-            func dump(_ m: NSMenu, _ indent: String) {
-                for i in m.items where !i.isSeparatorItem {
-                    print(indent + (i.state == .on ? "[x] " : "    ") + i.title)
-                    if let sub = i.submenu { dump(sub, indent + "        ") }
-                }
-            }
-            dump(menu, ""); fflush(stdout)
-            self.item.menu = menu
-            // Once the menu is open, print its window id so it can be captured on its own (screencapture -l).
-            RunLoop.main.add(Timer(timeInterval: 0.5, repeats: false) { _ in
-                let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-                for w in list where (w[kCGWindowOwnerPID as String] as? Int32) == getpid() {
-                    print("WINDOW \(w[kCGWindowNumber as String] ?? 0) layer \(w[kCGWindowLayer as String] ?? 0)")
-                }
-                fflush(stdout)
-            }, forMode: .common)
-            self.item.button?.performClick(nil)
-        }
-        return
-        #endif
-
         sessionControlStarted = true
         sessions.start()
         if ProcessInfo.processInfo.arguments.contains("--show-settings") {
             moduleSettings.show()
         }
+        #if SCREENSHOT
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.showPanel() }
+        #endif
 
         if sleepDisabled && !permissionInstalled {
             // Already on from outside the app, but we couldn't turn it off when hot. Ask once.
@@ -391,11 +372,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func clicked() {
         let e = NSApp.currentEvent
         if e?.type == .rightMouseUp || e?.modifierFlags.contains(.control) == true {
-            item.menu = buildMenu()
+            panel.performClose(nil)
+            item.menu = contextMenu()
             item.button?.performClick(nil)
             item.menu = nil
+        } else if panel.isShown {
+            panel.performClose(nil)
         } else {
-            toggle()
+            showPanel()
         }
     }
 
@@ -440,7 +424,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             (badge, tip) = ("moon.zzz.fill", "LidAwake is off. Your Mac sleeps when the lid is closed.")
         }
         item.button?.image = laptopIcon(badge: badge, description: tip)
-        item.button?.toolTip = tip + "\nClick to switch. Right-click for more options."
+        item.button?.toolTip = tip
+        if panel.isShown { panelModel.update(sessions.panelSnapshot()) }
     }
 
     /// Laptop + a small badge beside it (☀ awake, 🌙 sleeps, 🔥 heat cutoff), as one template image.
@@ -460,153 +445,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return img
     }
 
-    func buildMenu() -> NSMenu {
-        let m = NSMenu()
-        let t = m.addItem(withTitle: "Stay Awake When Lid Is Closed", action: #selector(toggle), keyEquivalent: "")
-        t.target = self
-        t.state = sleepDisabled ? .on : .off
-
-        if sessionControlStarted {
-            for line in sessions.menuLines() { m.addItem(info(line)) }
-            m.addItem(.separator())
-            m.addItem(withTitle: "Finish Agent Work, Then Sleep", action: #selector(armForAgents),
-                      keyEquivalent: "").target = self
-            m.addItem(withTitle: "Finish Jobs, Then Sleep", action: #selector(armForJobs),
-                      keyEquivalent: "").target = self
-            m.addItem(withTitle: "Sleep When Idle", action: #selector(armForIdle),
-                      keyEquivalent: "").target = self
-            m.addItem(withTitle: "Keep Awake Indefinitely With Lid Closed", action: #selector(armIndefinitely),
-                      keyEquivalent: "").target = self
-            addTimers(to: m)
-            m.addItem(withTitle: "Lock Input for Cleaning", action: #selector(cleaningLock),
-                      keyEquivalent: "").target = self
-            m.addItem(withTitle: "Settings…", action: #selector(showSettings),
-                      keyEquivalent: ",").target = self
-        }
-
-        if let tripNote {
-            m.addItem(info(tripNote))
-            if resumePending {
-                m.addItem(info(coolChecks > 0
-                    ? "Turning back on in about \(Int(Double(resumeAfterChecks - coolChecks) * checkEvery)) seconds"
-                    : String(format: "Turns back on when the CPU is below %.0f°C", cpuLimit - coolMargin)))
-                m.addItem(withTitle: "Keep LidAwake Off", action: #selector(stayOff), keyEquivalent: "").target = self
-            }
-        }
-        m.addItem(.separator())
-
-        if let c = reading.cpu {
-            m.addItem(info(String(format: "CPU: %.0f°C (%d%% of normal)", c, Int(c / normalCPU * 100))))
-        }
-        if let b = reading.battery {
-            m.addItem(info(String(format: "Battery: %.0f°C", b)))
-        }
-        m.addItem(info("System Temperature: \(thermalName(ProcessInfo.processInfo.thermalState))"))
-
-        m.addItem(.separator())
-
-        let prot = m.addItem(withTitle: "Heat Protection", action: #selector(toggleProtection), keyEquivalent: "")
-        prot.target = self
-        prot.state = heatProtection ? .on : .off
-
-        if heatProtection {
-            let safety = NSMenuItem(title: String(format: "Heat Limit: %d%% (%.0f°C)", limitPercent, cpuLimit),
-                                    action: nil, keyEquivalent: "")
-            let sub = NSMenu()
-            for level in cutoffLevels {
-                let title = String(format: "%@ (%d%%, %.0f°C)", level.name, level.percent, normalCPU * Double(level.percent) / 100)
-                let i = sub.addItem(withTitle: title, action: #selector(setLimit(_:)), keyEquivalent: "")
-                i.target = self
-                i.tag = level.percent
-                i.state = level.percent == limitPercent ? .on : .off
-            }
-            sub.addItem(.separator())
-            sub.addItem(info(String(format: "Also pauses if the battery reaches %.0f°C", batteryLimit)))
-            safety.submenu = sub
-            m.addItem(safety)
-        }
-        m.addItem(.separator())
-
-        let screen = m.addItem(withTitle: "Keep Screen On While Awake", action: #selector(toggleScreen), keyEquivalent: "")
-        screen.target = self
-        screen.state = keepScreenOn ? .on : .off
-
-        let login = m.addItem(withTitle: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
-        login.target = self
-        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        m.addItem(withTitle: "Quit LidAwake", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q").target = NSApp
-        return m
+    private func contextMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Open LidAwake", action: #selector(showPanel), keyEquivalent: "").target = self
+        let title = sessions.isArmed ? "End Session" : "Start Preferred Session"
+        menu.addItem(withTitle: title, action: #selector(toggle), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
+        menu.addItem(withTitle: "Quit LidAwake", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q").target = NSApp
+        return menu
     }
 
-    func info(_ s: String) -> NSMenuItem {
-        let i = NSMenuItem(title: s, action: nil, keyEquivalent: "")
-        i.isEnabled = false
-        return i
-    }
-
-    private func addTimers(to menu: NSMenu) {
-        let keepAwake = NSMenuItem(title: "Keep Awake With Lid Open", action: nil, keyEquivalent: "")
-        let hold = NSMenu()
-        let titles = [(30, "30 minutes"), (60, "1 hour"), (120, "2 hours"), (240, "4 hours"), (0, "Indefinitely")]
-        for (minutes, title) in titles {
-            let item = hold.addItem(withTitle: title, action: #selector(beginIdleHold(_:)), keyEquivalent: "")
-            item.tag = minutes
-            item.target = self
+    @objc private func showPanel() {
+        guard let button = item.button else { return }
+        panelModel.update(sessions.panelSnapshot())
+        let root = LidAwakePanel(model: panelModel, icon: NSApp.applicationIconImage) { [weak self] action in
+            self?.performPanelAction(action)
         }
-        let cancelHold = hold.addItem(withTitle: "Stop Keep Awake", action: #selector(beginIdleHold(_:)),
-                                      keyEquivalent: "")
-        cancelHold.tag = -1
-        cancelHold.target = self
-        keepAwake.submenu = hold
-        menu.addItem(keepAwake)
+        let host = NSHostingController(rootView: root)
+        host.sizingOptions = [.preferredContentSize]
+        panel.behavior = .transient
+        panel.contentViewController = host
+        panel.contentSize = host.view.fittingSize
+        panel.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        host.view.window?.makeKey()
+    }
 
-        let timer = NSMenuItem(title: "Sleep Timer", action: nil, keyEquivalent: "")
-        let times = NSMenu()
-        for (minutes, title) in [(15, "15 minutes"), (30, "30 minutes"), (60, "1 hour"), (0, "Cancel Sleep Timer")] {
-            let item = times.addItem(withTitle: title, action: #selector(beginSleepTimer(_:)), keyEquivalent: "")
-            item.tag = minutes
-            item.target = self
+    private func performPanelAction(_ action: PanelAction) {
+        switch action {
+        case .start(let mode):
+            if !permissionInstalled || (heatProtection && tooHotReason() != nil) { panel.performClose(nil) }
+            sessions.arm(mode, interactive: true)
+        case .stop:
+            sessions.disarm(interactive: true)
+        case .keepOpen(let minutes):
+            sessions.keepAwake(minutes: minutes)
+        case .stopOpen:
+            sessions.stopKeepAwake()
+        case .sleepTimer(let minutes):
+            sessions.setSleepTimer(minutes: minutes)
+        case .settings:
+            showSettings()
+        case .cleaning:
+            panel.performClose(nil)
+            sessions.cleaningLock()
         }
-        times.addItem(withTitle: "Custom…", action: #selector(customSleepTimer), keyEquivalent: "").target = self
-        timer.submenu = times
-        menu.addItem(timer)
     }
 
-    @objc private func armForAgents() { sessions.arm(.agents, interactive: true) }
-    @objc private func armForJobs() { sessions.arm(.jobs, interactive: true) }
-    @objc private func armForIdle() { sessions.arm(.idle, interactive: true) }
-    @objc private func armIndefinitely() { sessions.arm(.indefinite, interactive: true) }
-    @objc private func cleaningLock() { sessions.cleaningLock() }
-    @objc private func showSettings() { moduleSettings.show() }
-    @objc private func beginIdleHold(_ sender: NSMenuItem) {
-        if sender.tag < 0 { sessions.stopKeepAwake() }
-        else { sessions.keepAwake(minutes: sender.tag == 0 ? nil : sender.tag) }
-    }
-    @objc private func beginSleepTimer(_ sender: NSMenuItem) {
-        sessions.setSleepTimer(minutes: sender.tag == 0 ? nil : sender.tag)
-    }
-    @objc private func customSleepTimer() {
-        let dialog = NSAlert()
-        dialog.messageText = "When should your Mac sleep?"
-        let value = NSTextField(frame: NSRect(x: 0, y: 0, width: 150, height: 24))
-        value.placeholderString = "Minutes"
-        dialog.accessoryView = value
-        dialog.addButton(withTitle: "Start Timer")
-        dialog.addButton(withTitle: "Cancel")
-        NSApp.activate(ignoringOtherApps: true)
-        guard dialog.runModal() == .alertFirstButtonReturn else { return }
-        guard let minutes = Int(value.stringValue), (1...1440).contains(minutes) else {
-            alert("Invalid Sleep Timer", "Enter a whole number of minutes from 1 to 1440.")
-            return
-        }
-        sessions.setSleepTimer(minutes: minutes)
+    @objc private func showSettings() {
+        panel.performClose(nil)
+        moduleSettings.show()
     }
 
-    @objc func setLimit(_ sender: NSMenuItem) { limitPercent = sender.tag; hotChecks = 0 }
+    func setHeatLimit(_ value: Int) {
+        guard cutoffLevels.contains(where: { $0.percent == value }) else { return }
+        limitPercent = value
+        hotChecks = 0
+    }
 
-    @objc func toggleScreen() { keepScreenOn.toggle(); syncHolds() }
+    func toggleScreen() { keepScreenOn.toggle(); syncHolds() }
 
-    @objc func stayOff() { sessions.disarm(interactive: false) }
+    func resetPanelMode() { panelModel.selectedMode = nil }
 
     @objc func toggleProtection() {
         heatProtection.toggle()

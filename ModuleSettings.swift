@@ -1,207 +1,284 @@
 import AppKit
+import SwiftUI
+import ServiceManagement
 import UniformTypeIdentifiers
 
-final class ModuleSettings: NSObject, NSTextFieldDelegate {
-    private enum Kind { case toggle, text, number, command }
-    private struct Row {
-        let key: String
-        let title: String
-        let kind: Kind
-        var hint: String = ""
-        init(_ key: String, _ title: String, _ kind: Kind = .toggle, _ hint: String = "") {
-            self.key = key
-            self.title = title
-            self.kind = kind
-            self.hint = hint
+private enum SettingsCategory: String, CaseIterable, Identifiable {
+    case general = "General"
+    case agents = "Agents"
+    case power = "Power"
+    case sessions = "Sessions"
+    case devices = "Devices"
+    case automation = "Automation"
+
+    var id: Self { self }
+
+    var icon: String {
+        switch self {
+        case .general: "gearshape"
+        case .agents: "sparkles"
+        case .power: "battery.100percent.bolt"
+        case .sessions: "timer"
+        case .devices: "display"
+        case .automation: "point.3.connected.trianglepath.dotted"
         }
     }
 
+    var detail: String {
+        switch self {
+        case .general: "Startup, display behavior, and heat protection."
+        case .agents: "Monitor local agents and decide when their work is finished."
+        case .power: "Choose how LidAwake behaves on battery and AC power."
+        case .sessions: "Set defaults for idle sleep, tracked jobs, and timers."
+        case .devices: "Control sound, input, privacy, and removable drives."
+        case .automation: "Start sessions from your network, schedule, apps, and devices."
+        }
+    }
+}
+
+private enum SettingKind { case toggle, text, number, volume, thermalLimit, sessionMode, action, note }
+
+private struct SettingRow: Identifiable {
+    let key: String
+    let title: String
+    let kind: SettingKind
+    let detail: String?
+    let visibleWhenEnabled: String?
+
+    var id: String { key }
+    var actionTitle: String {
+        switch key {
+        case "previewSound": "Preview"
+        case "agentScreenCheck": "Check"
+        case "cleaningLock": "Lock input"
+        case "wifiAccess": "Allow…"
+        case "importRule": "Import…"
+        default: "Choose…"
+        }
+    }
+
+    init(_ key: String, _ title: String, _ kind: SettingKind = .toggle,
+         detail: String? = nil, when visibleWhenEnabled: String? = nil) {
+        self.key = key
+        self.title = title
+        self.kind = kind
+        self.detail = detail
+        self.visibleWhenEnabled = visibleWhenEnabled
+    }
+}
+
+private struct SettingsGroup: Identifiable {
+    let title: String
+    let rows: [SettingRow]
+    var id: String { title }
+
+    init(_ title: String, _ rows: [SettingRow]) {
+        self.title = title
+        self.rows = rows
+    }
+
+    static func forCategory(_ category: SettingsCategory) -> [Self] {
+        switch category {
+        case .general:
+            [
+                .init("Startup and display", [
+                    .init("openAtLogin", "Open at login"),
+                    .init("keepScreenOn", "Keep display on while awake",
+                          detail: "Applies when the lid is open.")
+                ]),
+                .init("Lid controls", [
+                    .init("preferredMode", "Preferred session mode", .sessionMode,
+                          detail: "Used by Option-close and the quick menu."),
+                    .init("optionClose", "Hold Option when closing the lid",
+                          detail: "Start a session that ends when the lid reopens.")
+                ]),
+                .init("Heat protection", [
+                    .init("heatProtection", "Pause when the Mac gets too hot"),
+                    .init("cutoffPercent", "CPU temperature limit", .thermalLimit,
+                          detail: "The battery limit remains 45°C.", when: "heatProtection")
+                ])
+            ]
+        case .agents:
+            [
+                .init("Activity", [
+                    .init("agentStatus", "Show agent activity"),
+                    .init("agentNotifications", "Agent notifications",
+                          detail: "Notify when an agent finishes, fails, or needs input.")
+                ]),
+                .init("Session behavior", [
+                    .init("armWhileAgents", "Arm automatically during agent work"),
+                    .init("ignoreHistoricalUnknown", "Ignore old unknown runs",
+                          detail: "Use this if old runs you know have ended are keeping the Mac awake."),
+                    .init("sleepUntilReset", "Sleep until usage limits reset",
+                          detail: "Requires AC power and a reset time reported by the agent."),
+                    .init("resumeCodexAtReset", "Ask Codex to continue after wake", when: "sleepUntilReset")
+                ]),
+                .init("Agent screen", [
+                    .init("agentScreen", "Provide a display for agents",
+                          detail: "Use a second display or create a temporary virtual display."),
+                    .init("agentScreenCheck", "Check screen capture", .action)
+                ]),
+                .init("Status light shortcuts", [
+                    .init("agentLightActiveShortcut", "Working", .text),
+                    .init("agentLightWaitingShortcut", "Needs input", .text),
+                    .init("agentLightFinishedShortcut", "Finished", .text),
+                    .init("agentLightFailedShortcut", "Failed", .text)
+                ])
+            ]
+        case .power:
+            [
+                .init("Battery", [
+                    .init("batteryBudgetEnabled", "Limit battery use during a session"),
+                    .init("batteryBudget", "Budget in percentage points", .number, when: "batteryBudgetEnabled"),
+                    .init("lowPowerClosed", "Use Low Power Mode while closed"),
+                    .init("sleepMeansSleep", "Reduce automatic wakes on battery"),
+                    .init("bagCheck", "Report unexpected closed-lid wakefulness")
+                ]),
+                .init("Connected to power", [
+                    .init("armWhilePluggedIn", "Arm while connected to power"),
+                    .init("homeServer", "Home Server",
+                          detail: "Arm at login and keep the Mac awake with the lid closed."),
+                    .init("restartAfterPowerLoss", "Restart automatically after power loss")
+                ]),
+                .init("Startup", [
+                    .init("stayOffOnOpen", "Stay powered off when opening the lid"),
+                    .init("stayOffOnPower", "Stay powered off when connecting to power")
+                ]),
+                .init("Cooling", [
+                    .init("fanCapability", "Fan Boost", .note, detail: "Unavailable in this build.")
+                ])
+            ]
+        case .sessions:
+            [
+                .init("Idle detection", [
+                    .init("idleMinutes", "Minutes before idle sleep", .number,
+                          detail: "Applies to sessions set to Until idle.")
+                ]),
+                .init("Sleep timer", [
+                    .init("fadeSleepAudio", "Fade audio before the timer ends")
+                ])
+            ]
+        case .devices:
+            [
+                .init("Sound", [
+                    .init("closeSound", "Play a sound when the lid closes"),
+                    .init("closeSoundVolume", "Lid-close volume", .volume, when: "closeSound"),
+                    .init("previewSound", "Preview sound", .action),
+                    .init("quietClose", "Mute audio while the lid is closed")
+                ]),
+                .init("Keyboard", [
+                    .init("capsLockControl", "Use Caps Lock to arm LidAwake"),
+                    .init("cleaningLock", "Lock input for cleaning", .action)
+                ]),
+                .init("Privacy", [
+                    .init("passwordAfterClose", "Lock macOS on lid action",
+                          detail: "Switch off Agent Screen to use this lock."),
+                    .init("passwordLockOnReopen", "Lock when reopening the lid",
+                          detail: "Switch off to lock when closing the lid.", when: "passwordAfterClose")
+                ]),
+                .init("Connected devices", [
+                    .init("bluetoothOffWhileClosed", "Turn Bluetooth off before closed-lid sleep"),
+                    .init("ejectOnSleep", "Eject selected volumes before sleep"),
+                    .init("chooseEjectVolumes", "Choose volumes to eject", .action, when: "ejectOnSleep")
+                ])
+            ]
+        case .automation:
+            [
+                .init("Remote connections", [
+                    .init("connectedSSH", "Stay awake for incoming SSH connections"),
+                    .init("connectedScreenSharing", "Stay awake for incoming Screen Sharing"),
+                    .init("connectedGraceSeconds", "Seconds to wait after disconnecting", .number)
+                ]),
+                .init("Apps and Wi-Fi", [
+                    .init("armAppBundleID", "App bundle identifier", .text),
+                    .init("chooseApp", "Choose an application", .action),
+                    .init("armAppClosedOnly", "Apply the app rule only with the lid closed"),
+                    .init("armWiFiSSID", "Wi-Fi network name", .text),
+                    .init("armWiFiACOnly", "Apply the Wi-Fi rule only on AC power"),
+                    .init("wifiAccess", "Allow Wi-Fi detection", .action)
+                ]),
+                .init("Schedule", [
+                    .init("armScheduleEnabled", "Arm on a schedule"),
+                    .init("armScheduleStart", "Start time (24-hour)", .text, when: "armScheduleEnabled"),
+                    .init("armScheduleEnd", "End time (24-hour)", .text, when: "armScheduleEnabled"),
+                    .init("armScheduleDays", "Choose weekdays", .action, when: "armScheduleEnabled")
+                ]),
+                .init("Connected drive", [
+                    .init("armDriveUUID", "Volume UUID", .text),
+                    .init("chooseArmDrive", "Choose a mounted volume", .action)
+                ]),
+                .init("Shortcuts", [
+                    .init("lidCloseShortcut", "Run on lid close", .text),
+                    .init("lidOpenShortcut", "Run on lid open", .text)
+                ]),
+                .init("Custom rules", [
+                    .init("importRule", "Import a rule", .action),
+                    .init("customAutomationEnabled", "Enable imported rule")
+                ])
+            ]
+        }
+    }
+}
+
+final class ModuleSettings: ObservableObject {
+    private weak var app: AppDelegate?
     private let defaults: UserDefaults
     private let sessions: LidSessions
     private var controller: NSWindowController?
-    private let sections: [(String, [Row])] = [
-        ("Agents", [
-            .init("agentStatus", "Show agent status in the menu bar"),
-            .init("agentNotifications", "Notify me when agents finish or need input"),
-            .init("finishAgents", "Sleep after agent work finishes", .toggle,
-                  "Applies when you arm LidAwake. Unknown work keeps the session awake."),
-            .init("ignoreHistoricalUnknown", "Ignore old unknown states when I arm a session", .toggle,
-                  "Enable only when old runs are no longer doing work. New activity is still tracked."),
-            .init("armWhileAgents", "Arm automatically while agents work"),
-            .init("sleepUntilReset", "Sleep until the usage limit resets", .toggle,
-                  "Schedules a wake while plugged in when the provider reports a reset time."),
-            .init("resumeCodexAtReset", "Ask Codex to continue after a scheduled wake", .toggle,
-                  "Uses the installed Codex CLI and a running local Codex server."),
-            .init("agentScreen", "Keep a display awake for agents", .toggle,
-                  "Creates a temporary virtual display if a second display is unavailable."),
-            .init("agentScreenCheck", "Check Agent Screen", .command),
-            .init("agentLightActiveShortcut", "Shortcut while agents work", .text),
-            .init("agentLightWaitingShortcut", "Shortcut when agents need input", .text),
-            .init("agentLightFinishedShortcut", "Shortcut when agents finish", .text),
-            .init("agentLightFailedShortcut", "Shortcut when an agent fails", .text)
-        ]),
-        ("Power", [
-            .init("optionClose", "Hold Option while closing the lid to arm"),
-            .init("armWhilePluggedIn", "Arm while connected to power"),
-            .init("homeServer", "Home Server", .toggle, "Arms at login and keeps the Mac awake with the lid closed."),
-            .init("restartAfterPowerLoss", "Restart automatically after power loss"),
-            .init("batteryBudgetEnabled", "End a session at its battery budget"),
-            .init("batteryBudget", "Battery budget in percentage points", .number),
-            .init("lowPowerClosed", "Use Low Power Mode while closed on battery"),
-            .init("sleepMeansSleep", "Suppress supported automatic wake sources on battery"),
-            .init("stayOffOnOpen", "Stay powered off when opening the lid"),
-            .init("stayOffOnPower", "Stay powered off when connecting to power"),
-            .init("bluetoothOffWhileClosed", "Turn Bluetooth off before closed-lid sleep"),
-            .init("fanCapability", "Fan Boost", .command),
-            .init("bagCheck", "Report when the closed Mac stayed awake unexpectedly")
-        ]),
-        ("Sessions", [
-            .init("finishJobs", "Sleep after downloads, backups, and registered jobs finish"),
-            .init("sleepWhenIdle", "Sleep when the closed Mac is idle"),
-            .init("idleMinutes", "Minutes before idle sleep", .number),
-            .init("fadeSleepAudio", "Fade audio before a sleep timer ends"),
-            .init("keepAwake", "Keep Awake and Sleep Timer", .command,
-                  "Timed controls are available from the LidAwake menu.")
-        ]),
-        ("Devices", [
-            .init("capsLockControl", "Use Caps Lock to arm and indicate an awake session"),
-            .init("closeSound", "Play a sound after an armed lid close"),
-            .init("closeSoundVolume", "Lid-close sound volume from 0 to 1", .number),
-            .init("previewSound", "Preview Sound", .command),
-            .init("quietClose", "Mute audio while the lid is closed"),
-            .init("cleaningLock", "Lock Input for Cleaning", .command),
-            .init("passwordAfterClose", "Lock macOS on the selected lid action"),
-            .init("passwordLockOnReopen", "Lock on reopen", .toggle,
-                  "Leaving this off locks on close. Switch off Agent Screen to use this lock."),
-            .init("ejectOnSleep", "Eject selected volumes before sleep"),
-            .init("chooseEjectVolumes", "Choose Volumes to Eject…", .command)
-        ]),
-        ("Automation", [
-            .init("connectedSSH", "Stay awake during inbound SSH sessions"),
-            .init("connectedScreenSharing", "Stay awake during inbound screen sharing"),
-            .init("connectedGraceSeconds", "Seconds to wait after a remote session ends", .number),
-            .init("armAppBundleID", "Arm while this app's bundle identifier is running", .text),
-            .init("chooseApp", "Choose an Application…", .command),
-            .init("armAppClosedOnly", "Apply the app rule only with the lid closed"),
-            .init("armWiFiSSID", "Arm on this Wi-Fi network", .text),
-            .init("armWiFiACOnly", "Apply the Wi-Fi rule only while plugged in"),
-            .init("wifiAccess", "Allow Wi-Fi Network Detection", .command),
-            .init("armScheduleEnabled", "Arm on a daily schedule"),
-            .init("armScheduleStart", "Schedule starts at HH:mm", .text),
-            .init("armScheduleEnd", "Schedule ends at HH:mm", .text),
-            .init("armScheduleDays", "Schedule weekdays", .command),
-            .init("armDriveUUID", "Arm while this volume UUID is mounted", .text),
-            .init("chooseArmDrive", "Choose a Mounted Volume…", .command),
-            .init("lidCloseShortcut", "Shortcut to run on lid close", .text),
-            .init("lidOpenShortcut", "Shortcut to run on lid open", .text),
-            .init("importRule", "Import Custom Rule…", .command),
-            .init("customAutomationEnabled", "Enable imported custom rule")
-        ])
-    ]
 
-    init(defaults: UserDefaults, sessions: LidSessions) {
-        self.defaults = defaults
-        self.sessions = sessions
-        super.init()
+    init(app: AppDelegate) {
+        self.app = app
+        defaults = app.defaults
+        sessions = app.sessions
     }
 
     func show() {
-        if controller == nil { createWindow() }
+        if controller == nil {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 745, height: 585),
+                                  styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                                  backing: .buffered, defer: false)
+            window.title = "LidAwake Settings"
+            window.minSize = NSSize(width: 600, height: 460)
+            window.isReleasedWhenClosed = false
+            window.contentViewController = NSHostingController(rootView: SettingsView(settings: self))
+            window.center()
+            controller = NSWindowController(window: window)
+        }
+        objectWillChange.send()
         controller?.showWindow(nil)
         controller?.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private func createWindow(selected: Int = 0) {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 655, height: 540),
-                              styleMask: [.titled, .closable, .resizable, .miniaturizable],
-                              backing: .buffered, defer: false)
-        window.title = "LidAwake Settings"
-        window.minSize = NSSize(width: 505, height: 350)
-        window.isReleasedWhenClosed = false
-        let tabs = NSTabView(frame: window.contentView?.bounds.insetBy(dx: 14, dy: 12) ?? .zero)
-        tabs.autoresizingMask = [.width, .height]
-        for (title, rows) in sections {
-            let tab = NSTabViewItem(identifier: title)
-            tab.label = title
-            tab.view = content(for: rows)
-            tabs.addTabViewItem(tab)
-        }
-        tabs.selectTabViewItem(at: selected)
-        window.contentView?.addSubview(tabs)
-        window.center()
-        controller = NSWindowController(window: window)
-    }
-
-    private func content(for rows: [Row]) -> NSScrollView {
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = false
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 14, left: 12, bottom: 14, right: 12)
-        let document = SettingsDocumentView()
-        scroll.documentView = document
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        document.addSubview(stack)
-        for row in rows {
-            let view = control(for: row)
-            stack.addArrangedSubview(view)
-            if !row.hint.isEmpty {
-                let hint = NSTextField(wrappingLabelWithString: row.hint)
-                hint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-                hint.textColor = .secondaryLabelColor
-                hint.preferredMaxLayoutWidth = 450
-                stack.addArrangedSubview(hint)
-            }
-        }
-        let width = max(480, scroll.contentSize.width)
-        document.frame.size = NSSize(width: width, height: stack.fittingSize.height)
-        document.autoresizingMask = [.width]
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: document.topAnchor)
-        ])
-        document.frame.size.height = stack.fittingSize.height
-        return scroll
-    }
-
-    private func control(for row: Row) -> NSView {
-        switch row.kind {
-        case .toggle:
-            let box = NSButton(checkboxWithTitle: row.title, target: self, action: #selector(changeToggle(_:)))
-            box.identifier = NSUserInterfaceItemIdentifier(row.key)
-            box.state = defaults.bool(forKey: row.key) ? .on : .off
-            if row.key == "bluetoothOffWhileClosed" {
-                box.isEnabled = DeviceModules.bluetoothControlAvailable
-            }
-            return box
-        case .text, .number:
-            let label = NSTextField(labelWithString: row.title)
-            let field = NSTextField(string: defaults.string(forKey: row.key) ?? initialValue(for: row.key))
-            field.identifier = NSUserInterfaceItemIdentifier(row.key)
-            field.delegate = self
-            field.setAccessibilityLabel(row.title)
-            field.widthAnchor.constraint(equalToConstant: row.kind == .text ? 170 : 70).isActive = true
-            let line = NSStackView(views: [label, field])
-            line.orientation = .horizontal
-            line.spacing = 10
-            return line
-        case .command:
-            let button = NSButton(title: row.title, target: self, action: #selector(command(_:)))
-            button.identifier = NSUserInterfaceItemIdentifier(row.key)
-            return button
+    fileprivate func isOn(_ key: String) -> Bool {
+        switch key {
+        case "openAtLogin": SMAppService.mainApp.status == .enabled
+        case "keepScreenOn": app?.keepScreenOn == true
+        case "heatProtection": app?.heatProtection == true
+        default: defaults.bool(forKey: key)
         }
     }
 
-    @objc private func changeToggle(_ sender: NSButton) {
-        guard let key = sender.identifier?.rawValue else { return }
-        let value = sender.state == .on
-        if sessions.allowSetting(key, value: value) {
+    fileprivate func available(_ key: String) -> Bool {
+        switch key {
+        case "bluetoothOffWhileClosed": DeviceModules.bluetoothControlAvailable
+        case "customAutomationEnabled": defaults.data(forKey: "customAutomationRule") != nil
+        default: true
+        }
+    }
+
+    fileprivate func changeToggle(_ key: String, to value: Bool) {
+        guard value != isOn(key) else { return }
+        defer { objectWillChange.send() }
+        switch key {
+        case "openAtLogin":
+            app?.toggleLogin()
+        case "keepScreenOn":
+            app?.toggleScreen()
+        case "heatProtection":
+            app?.toggleProtection()
+        default:
+            guard sessions.allowSetting(key, value: value) else { return }
             defaults.set(value, forKey: key)
             if key == "customAutomationEnabled", value,
                let data = defaults.data(forKey: "customAutomationRule"),
@@ -209,38 +286,62 @@ final class ModuleSettings: NSObject, NSTextFieldDelegate {
                 DispatchQueue.main.async { AutomationMonitor.requestWiFiAccess() }
             }
             sessions.settingsChanged()
-        } else {
-            sender.state = defaults.bool(forKey: key) ? .on : .off
         }
     }
 
-    func controlTextDidEndEditing(_ notification: Notification) {
-        guard let field = notification.object as? NSTextField, let key = field.identifier?.rawValue,
-              let row = sections.flatMap(\.1).first(where: { $0.key == key }) else { return }
-        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    fileprivate func value(for key: String) -> String {
+        defaults.string(forKey: key) ?? (key == "connectedGraceSeconds" ? "60" : "")
+    }
+
+    fileprivate func save(_ input: String, row: SettingRow) -> String {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let old = value(for: row.key)
+        guard text != old else { return old }
         if row.kind == .number {
-            guard let number = Double(text), number.isFinite,
-                  (key == "closeSoundVolume" ? (0...1).contains(number) : (1...3600).contains(number) && number.rounded() == number)
-            else {
-                field.stringValue = defaults.string(forKey: key) ?? initialValue(for: key)
-                return
+            guard let number = Int(text) else { return old }
+            let range: ClosedRange<Int>
+            switch row.key {
+            case "batteryBudget": range = 1...80
+            case "idleMinutes": range = 1...240
+            default: range = 0...3600
             }
-            defaults.set(number, forKey: key)
+            guard range.contains(number) else { return old }
+            defaults.set(number, forKey: row.key)
         } else {
-            defaults.set(text, forKey: key)
-            if key == "armWiFiSSID", !text.isEmpty {
+            defaults.set(text, forKey: row.key)
+            if row.key == "armWiFiSSID", !text.isEmpty {
                 DispatchQueue.main.async { AutomationMonitor.requestWiFiAccess() }
             }
         }
+        objectWillChange.send()
+        sessions.settingsChanged()
+        return value(for: row.key)
+    }
+
+    fileprivate var closeVolume: Double { defaults.double(forKey: "closeSoundVolume") }
+    fileprivate func setCloseVolume(_ volume: Double) {
+        defaults.set(volume, forKey: "closeSoundVolume")
+        objectWillChange.send()
+    }
+
+    fileprivate var heatLimit: Int { app?.limitPercent ?? recommendedPercent }
+    fileprivate func setHeatLimit(_ limit: Int) {
+        app?.setHeatLimit(limit)
+        objectWillChange.send()
+    }
+
+    fileprivate var preferredMode: AwakeMode { sessions.preferredMode }
+    fileprivate func setPreferredMode(_ mode: AwakeMode) {
+        defaults.set(mode == .agents, forKey: "finishAgents")
+        defaults.set(mode == .jobs, forKey: "finishJobs")
+        defaults.set(mode == .idle, forKey: "sleepWhenIdle")
+        app?.resetPanelMode()
+        objectWillChange.send()
         sessions.settingsChanged()
     }
 
-    private func initialValue(for key: String) -> String {
-        key == "connectedGraceSeconds" ? "60" : ""
-    }
-
-    @objc private func command(_ sender: NSButton) {
-        switch sender.identifier?.rawValue {
+    fileprivate func command(_ key: String) {
+        switch key {
         case "previewSound": sessions.previewSound()
         case "cleaningLock": sessions.cleaningLock()
         case "agentScreenCheck": sessions.checkAgentScreen()
@@ -250,12 +351,7 @@ final class ModuleSettings: NSObject, NSTextFieldDelegate {
         case "chooseEjectVolumes": chooseVolumes(eject: true)
         case "armScheduleDays": chooseWeekdays()
         case "importRule": importRule()
-        case "fanCapability":
-            showMessage("Fan Boost is unavailable", "This build has no verified fan control on this Mac.")
-        case "keepAwake":
-            showMessage("Timed sessions", "Right-click the LidAwake menu bar icon to start Keep Awake or a sleep timer.")
-        default:
-            break
+        default: break
         }
     }
 
@@ -360,9 +456,7 @@ final class ModuleSettings: NSObject, NSTextFieldDelegate {
     }
 
     private func reloadAutomation() {
-        controller?.close()
-        createWindow(selected: 4)
-        show()
+        objectWillChange.send()
         sessions.settingsChanged()
     }
 
@@ -374,6 +468,190 @@ final class ModuleSettings: NSObject, NSTextFieldDelegate {
     }
 }
 
-private final class SettingsDocumentView: NSView {
-    override var isFlipped: Bool { true }
+private struct SettingsView: View {
+    @ObservedObject var settings: ModuleSettings
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var selection = SettingsCategory.general
+    private let accent = Color(red: 0.31, green: 0.23, blue: 0.78)
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebar
+            Rectangle().fill(Color.secondary.opacity(0.18)).frame(width: 1)
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(selection.rawValue).font(.system(size: 25, weight: .semibold))
+                    Text(selection.detail).font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 26)
+                .padding(.top, 20)
+                .padding(.bottom, 16)
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 17) {
+                        ForEach(SettingsGroup.forCategory(selection)) { group in
+                            groupView(group)
+                        }
+                    }
+                    .padding(.horizontal, 26)
+                    .padding(.vertical, 19)
+                }
+                .id(selection)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .background(Color(nsColor: .windowBackgroundColor))
+        }
+        .tint(accent)
+        .frame(minWidth: 600, minHeight: 460)
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(SettingsCategory.allCases) { category in
+                Button {
+                    selection = category
+                } label: {
+                    Label {
+                        Text(category.rawValue).font(.system(size: 13, weight: selection == category ? .semibold : .medium))
+                    } icon: {
+                        Image(systemName: category.icon).frame(width: 19)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 10)
+                    .foregroundStyle(selection == category ? Color.white : Color.primary)
+                    .background(selection == category ? accent : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selection == category ? .isSelected : [])
+            }
+            Spacer(minLength: 12)
+            if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                Text("LidAwake \(version)")
+                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .padding(.leading, 10)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 17)
+        .frame(width: 162)
+        .background(Color(nsColor: .underPageBackgroundColor))
+    }
+
+    @ViewBuilder private func groupView(_ group: SettingsGroup) -> some View {
+        let rows = group.rows.filter { row in row.visibleWhenEnabled.map(settings.isOn) ?? true }
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(group.title).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                    .padding(.leading, 1)
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(rows) { row in
+                        settingView(row)
+                        if row.id != rows.last?.id { Divider().padding(.horizontal, 12) }
+                    }
+                }
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10)
+                        .strokeBorder(Color.secondary.opacity(colorScheme == .dark ? 0.23 : 0.16))
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+    }
+
+    private func settingView(_ row: SettingRow) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.title).font(.system(size: 13, weight: .medium))
+                if let detail = row.detail {
+                    Text(detail).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .layoutPriority(1)
+            Spacer(minLength: 6)
+            control(row)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+    }
+
+    @ViewBuilder private func control(_ row: SettingRow) -> some View {
+        switch row.kind {
+        case .toggle:
+            Toggle(row.title, isOn: Binding(
+                get: { settings.isOn(row.key) },
+                set: { settings.changeToggle(row.key, to: $0) }
+            ))
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .controlSize(.small)
+            .disabled(!settings.available(row.key))
+        case .text, .number:
+            SettingEntry(settings: settings, row: row, saved: settings.value(for: row.key))
+                .frame(width: row.kind == .number ? 69 : 168)
+        case .volume:
+            HStack(spacing: 7) {
+                Slider(value: Binding(get: { settings.closeVolume }, set: settings.setCloseVolume), in: 0...1)
+                    .frame(width: 99)
+                    .accessibilityLabel(row.title)
+                    .controlSize(.small)
+                Text("\(Int(settings.closeVolume * 100))%").font(.system(size: 11))
+                    .monospacedDigit().foregroundStyle(.secondary)
+            }
+        case .thermalLimit:
+            Picker(row.title, selection: Binding(get: { settings.heatLimit }, set: settings.setHeatLimit)) {
+                ForEach(cutoffLevels, id: \.percent) { level in
+                    Text("\(level.name) (\(Int(normalCPU * Double(level.percent) / 100))°C)").tag(level.percent)
+                }
+            }
+            .labelsHidden()
+            .frame(width: 186)
+        case .sessionMode:
+            Picker(row.title, selection: Binding(get: { settings.preferredMode }, set: settings.setPreferredMode)) {
+                ForEach(AwakeMode.panelModes, id: \.self) { mode in
+                    Text(mode.panelTitle).tag(mode)
+                }
+            }
+            .labelsHidden()
+            .frame(width: 150)
+        case .action:
+            Button(row.actionTitle) { settings.command(row.key) }
+                .controlSize(.small)
+                .accessibilityLabel(row.title)
+        case .note:
+            EmptyView()
+        }
+    }
+}
+
+private struct SettingEntry: View {
+    var settings: ModuleSettings
+    var row: SettingRow
+    var saved: String
+    @FocusState private var focused: Bool
+    @State private var draft: String?
+
+    var body: some View {
+        TextField(row.kind == .number ? "" : "None", text: Binding(
+            get: { draft ?? saved },
+            set: { draft = $0 }
+        ))
+        .textFieldStyle(.roundedBorder)
+        .multilineTextAlignment(row.kind == .number ? .trailing : .leading)
+        .accessibilityLabel(row.title)
+        .focused($focused)
+        .onSubmit(commit)
+        .onChange(of: focused) { _, value in if !value { commit() } }
+        .onDisappear { commit() }
+    }
+
+    private func commit() {
+        guard let draft else { return }
+        self.draft = nil
+        _ = settings.save(draft, row: row)
+    }
 }
