@@ -2,10 +2,14 @@
   <img src="assets/icon-1024.png" width="160" alt="LidAwake icon">
 </p>
 
-<h1 align="center">LidAwake</h1>
+<h1 align="center">LidAwake for macOS</h1>
 
 <p align="center">
-  Close your MacBook lid. Keep it running. <b>Without cooking it.</b>
+  <b>Keep your MacBook awake with the lid closed.</b>
+</p>
+
+<p align="center">
+  An open-source clamshell utility with automatic heat protection for Claude Code, Codex, builds, and remote work.
 </p>
 
 <p align="center">
@@ -21,9 +25,9 @@
 
 ---
 
-LidAwake is a small menu bar app that controls whether your Mac sleeps when you close the lid. One click keeps it running with the lid shut, which is useful for downloads, renders, builds, music or a remote session. Another click puts it back to normal.
+LidAwake is a macOS menu bar app that lets you close your MacBook and keep local tasks running. Click the menu bar icon before you close the lid to keep an AI coding session, terminal command, download, render, or SSH session going. Click it again to restore normal sleep.
 
-Keeping a closed laptop awake raises one concern: heat, especially in a bag. LidAwake monitors the temperature and pauses when your Mac gets too hot, putting it to sleep even if the lid is already closed. Once the Mac has cooled down, LidAwake turns itself back on.
+LidAwake monitors your Mac’s temperature and pauses when it gets too hot, even if the lid is already shut. After the Mac wakes and stays cool, LidAwake can turn itself back on.
 
 ## Menu bar icon
 
@@ -146,6 +150,20 @@ rm -rf /Applications/LidAwake.app
 - **`LidAwake.swift`** is the whole app, under 400 lines of AppKit. `NSStatusItem` for the icon, `pmset` for the switch, the private-but-stable `IOHIDEventSystemClient` API (loaded with `dlsym`) for temperatures, `ProcessInfo.thermalState` for the system's own heat level, `IOPMAssertion` for the caffeinate-style idle/screen hold, `SMAppService` for the login item.
 - **`MakeIcon.swift`** draws the app icon in code, so there are no design files to maintain.
 - **`build.sh`** builds both, packages the `.app` and installs it.
+
+## Frequently asked questions
+
+### Can I close my MacBook while Claude Code or Codex is running?
+
+Yes. Turn on LidAwake before closing the lid to keep local Claude Code or Codex sessions running. The same switch works for terminal builds, downloads, and SSH sessions.
+
+### Does LidAwake work without an external monitor or charger?
+
+Yes. LidAwake can keep the MacBook awake with the lid closed and no external display connected. It works while plugged in and on battery.
+
+### Is LidAwake the same as `caffeinate`?
+
+`caffeinate -i` prevents idle sleep. LidAwake also uses macOS’s `pmset disablesleep` setting to prevent sleep when you close the lid.
 
 ## Good to know
 
