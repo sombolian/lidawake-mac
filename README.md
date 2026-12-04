@@ -191,9 +191,17 @@ rm -rf /Applications/LidAwake.app
 
 ## How it's built
 
-- **`LidAwake.swift`** owns the AppKit menu bar app and thermal checks. The session policy combines agent and job activity, power conditions, timers, and manual controls.
+LidAwake is plain Swift and AppKit, compiled with `swiftc` by `build.sh`. There is no Xcode project and no third-party dependency.
+
+- **`LidAwake.swift`** is the menu bar app, the thermal checks and the `pmset` handling.
+- **`AwakePolicy.swift`** decides whether a session should stay awake, from agent and job activity, power state, timers and manual controls.
+- **`AgentActivity.swift`** reads the local Claude Code and Codex activity files.
+- **`LidSessions.swift`**, **`PowerModules.swift`**, **`DeviceModules.swift`**, **`Automation.swift`** and **`ModuleSettings.swift`** hold the session modes, the power and device options and the JSON rules.
+- **`LidAwakePanel.swift`** and **`PanelState.swift`** are the menu bar panel and its state.
+- **`VirtualDisplay.m`** is the small Objective-C piece behind Agent Screen.
 - **`MakeIcon.swift`** draws the app icon in code, so there are no design files to maintain.
-- **`build.sh`** builds both, packages the `.app` and installs it.
+- **`scripts/lidawake`** is the command-line helper bundled into the app.
+- **`tests/`** holds the test suites that `./scripts/test` runs.
 
 ## Frequently asked questions
 
