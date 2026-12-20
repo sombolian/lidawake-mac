@@ -45,181 +45,200 @@ extension AwakeMode {
 }
 
 struct LidAwakePanel: View {
-    enum Page { case home, modes, activity, tools, timer, keepOpen, system }
+    enum Page { case home, tools, timer, keepOpen, system }
 
     @ObservedObject var model: LidAwakePanelModel
-    var icon: NSImage?
     var initialPage: Page = .home
     var perform: (PanelAction) -> Void
-    @Environment(\.colorScheme) private var colorScheme
     @State private var page: Page?
     @State private var systemBack: Page = .tools
     @State private var customMinutes = ""
 
-    static let width: CGFloat = 352
+    static let width: CGFloat = 340
 
     private var currentPage: Page { page ?? initialPage }
     private var status: LidAwakeSnapshot { model.snapshot }
     private var selectedMode: AwakeMode { model.selectedMode ?? status.preferredMode }
-    private var accent: Color { Color(red: 0.31, green: 0.23, blue: 0.78) }
-    private var ink: Color {
-        colorScheme == .dark ? Color(red: 0.76, green: 0.72, blue: 1) : accent
-    }
 
     var body: some View {
         Group {
             switch currentPage {
             case .home: home
-            case .modes: modePage
-            case .activity: activityPage
             case .tools: toolPage
             case .timer: timerPage
             case .keepOpen: keepOpenPage
             case .system: systemPage
             }
         }
-        .padding(16)
+        .padding(14)
         .frame(width: Self.width)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .tint(accent)
+        .lidSlab()
     }
 
+    // MARK: Home
+
     private var home: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 7) {
-                if let icon {
-                    Image(nsImage: icon).resizable().frame(width: 29, height: 29).accessibilityHidden(true)
-                } else {
-                    Image(systemName: "laptopcomputer").foregroundStyle(ink).frame(width: 29, height: 29)
-                }
-                Text("LidAwake").font(.system(size: 16, weight: .semibold))
-                Spacer()
-                Button {
-                    perform(.settings)
-                } label: {
-                    Image(systemName: "gearshape").font(.system(size: 15, weight: .medium))
-                        .frame(width: 29, height: 29)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .accessibilityLabel("Settings")
-                .help("Open LidAwake settings")
-                .keyboardShortcut(",", modifiers: .command)
-            }
-
-            sessionCard
-
-            if let activity = status.activity {
-                agentOverview(activity)
-            } else if status.loadingAgents {
-                Label("Checking agent activity…", systemImage: "sparkles")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-            }
-
-            Divider()
-            HStack {
-                Button {
-                    page = .tools
-                } label: {
-                    Label("Tools", systemImage: "slider.horizontal.3").font(.system(size: 12, weight: .medium))
-                        .padding(.vertical, 4)
-                }
-                .buttonStyle(.plain)
-                Spacer()
-                if let battery = status.battery {
-                    Button {
-                        systemBack = .home
-                        page = .system
-                    } label: {
-                        Label("\(battery)%", systemImage: batterySymbol(battery))
-                            .monospacedDigit()
-                            .font(.system(size: 12, weight: .medium))
-                            .padding(.vertical, 4)
+        VStack(spacing: 14) {
+            ZStack(alignment: .top) {
+                hero.padding(.top, 4)
+                HStack(spacing: 8) {
+                    if let battery = status.battery { batteryChip(battery) }
+                    Spacer()
+                    roundButton("slider.horizontal.3", label: "Tools", help: "Timers, lid-open sessions, and system details") {
+                        page = .tools
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(battery <= 20 && !status.pluggedIn ? Color.orange : Color.secondary)
-                    .accessibilityLabel("Battery \(battery) percent\(status.pluggedIn ? ", plugged in" : "")")
-                    .help("View battery and temperatures")
+                    roundButton("gearshape", label: "Settings", help: "Open LidAwake settings") {
+                        perform(.settings)
+                    }
+                    .keyboardShortcut(",", modifiers: .command)
                 }
+            }
+
+            if !status.agents.isEmpty { agentBlock }
+
+            actionBar
+            if !status.allowsStop {
+                Text(selectedMode.panelDetail)
+                    .font(.system(size: 11)).foregroundStyle(.tertiary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+                    .padding(.top, -4)
             }
         }
     }
 
-    private var sessionCard: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            HStack(alignment: .center, spacing: 11) {
-                Image(systemName: statusSymbol)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(statusInk)
-                    .frame(width: 39, height: 39)
-                    .background(statusInk.opacity(colorScheme == .dark ? 0.15 : 0.10), in: RoundedRectangle(cornerRadius: 11))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(statusTitle).font(.system(size: 18, weight: .semibold))
-                    Text(statusDetail).font(.system(size: 12)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+    private var hero: some View {
+        VStack(spacing: 9) {
+            Image(systemName: statusSymbol)
+                .font(.system(size: 31, weight: .medium))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(statusTint)
+                .frame(height: 40)
+                .background {
+                    if statusGlows {
+                        Circle().fill(statusTint.opacity(0.45)).frame(width: 46, height: 46).blur(radius: 18)
+                    }
                 }
-                Spacer(minLength: 0)
-            }
-
+                .accessibilityHidden(true)
+            Text(statusTitle)
+                .font(.system(size: 14, weight: .semibold))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .lidGlass(in: Capsule())
+            Text(statusDetail)
+                .font(.system(size: 12)).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 26)
             if let date = status.timer ?? status.completion {
                 countdown(to: date, label: status.timer == nil ? "Sleep in" : "Sleep timer")
             }
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
 
-            if !status.allowsStop {
-                Button {
-                    page = .modes
-                } label: {
-                    HStack {
-                        Label(selectedMode.panelTitle, systemImage: selectedMode.panelSymbol)
-                        Spacer()
-                        Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .font(.system(size: 12, weight: .medium))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(Color(nsColor: .controlBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 7))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Session mode, \(selectedMode.panelTitle)")
-            }
+    private func batteryChip(_ battery: Int) -> some View {
+        Button {
+            systemBack = .home
+            page = .system
+        } label: {
+            Label("\(battery)%", systemImage: batterySymbol(battery))
+                .monospacedDigit()
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(battery <= 20 && !status.pluggedIn ? Color.orange : Color.primary)
+                .padding(.horizontal, 11)
+                .frame(height: 34)
+        }
+        .buttonStyle(.lidPill)
+        .accessibilityLabel("Battery \(battery) percent\(status.pluggedIn ? ", plugged in" : "")")
+        .help("View battery and temperatures")
+    }
 
+    private func roundButton(_ symbol: String, label: String, help: String,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) { LidRoundIcon(symbol: symbol) }
+            .buttonStyle(.lidRound)
+            .accessibilityLabel(label)
+            .help(help)
+    }
+
+    private var actionBar: some View {
+        Group {
             if status.allowsStop {
                 Button {
                     perform(status.status == .open ? .stopOpen : .stop)
                 } label: {
-                    Text(status.status == .cooling ? "Keep off" : "End session")
-                        .frame(maxWidth: .infinity)
+                    HStack {
+                        Text(status.status == .cooling ? "Keep off" : "End session")
+                            .font(.system(size: 14, weight: .medium))
+                        Spacer()
+                        LidRoundIcon(symbol: "stop.fill")
+                            .background(Color.primary.opacity(0.13), in: Circle())
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.leading, 18)
+                    .padding(.trailing, 6)
+                    .frame(height: LidStyle.barHeight)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
-                .tint(ink)
+                .buttonStyle(.lidPill)
             } else {
-                Button {
-                    perform(.start(selectedMode))
-                } label: {
-                    Text("Start session").frame(maxWidth: .infinity).fontWeight(.semibold)
+                HStack(spacing: 8) {
+                    modeMenu
+                    Spacer(minLength: 0)
+                    Button {
+                        perform(.start(selectedMode))
+                    } label: {
+                        LidRoundIcon(symbol: "play.fill", onAccent: true)
+                    }
+                    .buttonStyle(.lidAccent)
+                    .accessibilityLabel("Start session")
+                    .help("Start session")
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+                .padding(.leading, 18)
+                .padding(.trailing, 6)
+                .frame(height: LidStyle.barHeight)
+                .lidGlass(in: Capsule())
             }
-        }
-        .padding(12)
-        .background {
-            RoundedRectangle(cornerRadius: 13).fill(statusInk.opacity(colorScheme == .dark ? 0.065 : 0.055))
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 13).strokeBorder(statusInk.opacity(colorScheme == .dark ? 0.20 : 0.16))
-                .allowsHitTesting(false)
         }
     }
 
+    private var modeMenu: some View {
+        Menu {
+            Picker("Session mode", selection: Binding(
+                get: { selectedMode },
+                set: { model.selectedMode = $0 }
+            )) {
+                ForEach(AwakeMode.panelModes, id: \.self) { mode in
+                    Label(mode.panelTitle, systemImage: mode.panelSymbol).tag(mode)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: selectedMode.panelSymbol).frame(width: 18)
+                Text(selectedMode.panelTitle)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+            }
+            .font(.system(size: 14, weight: .medium))
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Session mode, \(selectedMode.panelTitle)")
+        .help(selectedMode.panelDetail)
+    }
+
+    // MARK: Status
+
     private var statusTitle: String {
         switch status.status {
-        case .off: "Sleep allowed"
+        case .off: status.autoArmPause?.title ?? "Sleep allowed"
         case .armed: "Staying awake"
         case .open: "Preventing idle sleep"
         case .cooling: "Cooling down"
@@ -230,178 +249,75 @@ struct LidAwakePanel: View {
 
     private var statusSymbol: String {
         switch status.status {
-        case .off: "moon.zzz.fill"
+        case .off: status.autoArmPause == nil ? "moon.zzz.fill" : "pause.circle.fill"
         case .armed, .open: "sun.max.fill"
         case .cooling, .stoppedForHeat: "thermometer.sun.fill"
         case .ending: "moon.stars.fill"
         }
     }
 
-    private var statusInk: Color {
+    private var statusTint: Color {
         switch status.status {
+        case .armed, .open: Color(red: 1, green: 0.80, blue: 0.28)
         case .cooling, .stoppedForHeat: .orange
-        default: ink
+        case .off: status.autoArmPause == nil ? .primary : .orange
+        case .ending: .primary
+        }
+    }
+
+    private var statusGlows: Bool {
+        switch status.status {
+        case .armed, .open, .cooling, .stoppedForHeat: true
+        case .off, .ending: false
         }
     }
 
     private var statusDetail: String {
         switch status.status {
-        case .off: "Your Mac can sleep when you close the lid."
+        case .off: status.autoArmPause?.detail ?? "Your Mac can sleep when you close the lid."
         case .armed: status.mode?.panelTitle ?? status.sessionReason ?? "Your Mac can stay awake with the lid closed."
-        case .open: "Keep this Mac awake while the lid is open."
+        case .open: status.autoArmPause.map { "\($0.title). \($0.detail)" } ?? "Keep this Mac awake while the lid is open."
         case .cooling: "LidAwake will resume once your Mac cools."
         case .stoppedForHeat: "Start a new session when your Mac is cool."
         case .ending: status.sessionReason ?? "Finishing sleep preparation."
         }
     }
 
-    private func agentOverview(_ activity: PanelActivity) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Agents").font(.system(size: 13, weight: .semibold))
-                Spacer()
-                if !activity.providers.isEmpty || !activity.reliable {
-                    Button("Activity") { page = .activity }
-                        .buttonStyle(.plain)
+    // MARK: Agents
+
+    private var agentBlock: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            ForEach(status.agents) { provider in
+                HStack(spacing: 8) {
+                    Image(systemName: provider.name == "Codex" ? "terminal" : "sparkle")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(ink)
-                }
-            }
-            if activity.providers.isEmpty {
-                Text(activity.reliable ? "No recent work" : "Activity unavailable")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-                    .padding(.vertical, 3)
-            } else {
-                ForEach(activity.providers.prefix(3)) { provider in
-                    HStack(spacing: 7) {
-                        Image(systemName: provider.name == "Codex" ? "terminal" : "sparkle")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 17)
-                            .accessibilityHidden(true)
-                        Text(provider.name).font(.system(size: 12, weight: .medium))
-                        Spacer(minLength: 4)
-                        providerIndicator(provider)
-                    }
-                    .frame(minHeight: 22)
-                    .accessibilityElement(children: .combine)
-                }
-                if !activity.reliable {
-                    Text("Some activity is unavailable").font(.system(size: 11)).foregroundStyle(.secondary)
-                }
-            }
-        }
-    }
-
-    private func providerIndicator(_ provider: AgentProviderStatus) -> some View {
-        let live = [
-            (provider.waiting, "need input", Color.orange),
-            (provider.running, "running", ink),
-            (provider.limited, "limited", Color.orange),
-            (provider.unknown, "unknown", Color.secondary),
-            (provider.failed, "failed", Color.red)
-        ].filter { $0.0 > 0 }
-        let shown = live.prefix(2)
-        return HStack(spacing: 5) {
-            if live.isEmpty {
-                Text("Idle").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-            } else {
-                ForEach(shown, id: \.1) { count, label, color in
-                    Text("\(count) \(label)")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(color)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(color.opacity(0.11), in: Capsule())
-                }
-                if live.count > shown.count {
-                    let additional = live.dropFirst(shown.count).reduce(0) { $0 + $1.0 }
-                    Text("+\(additional)").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-                        .accessibilityLabel("\(additional) other statuses")
-                }
-            }
-        }
-    }
-
-    private var modePage: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            pageTitle("Session mode")
-            ForEach(AwakeMode.panelModes, id: \.self) { mode in
-                row(mode.panelTitle, icon: mode.panelSymbol, detail: mode.panelDetail,
-                    trailing: selectedMode == mode ? "checkmark" : nil) {
-                    model.selectedMode = mode
-                    page = .home
-                }
-                if mode != .indefinite { Divider() }
-            }
-        }
-    }
-
-    private var activityPage: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            pageTitle("Agent activity")
-            if let activity = status.activity {
-                if activity.ongoing.isEmpty && activity.recent.isEmpty {
-                    Text(activity.reliable ? "No recent work" : "Activity unavailable")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                        .padding(.vertical, 8)
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 8) {
-                            activityGroup("In progress", runs: activity.ongoing)
-                            activityGroup("Recent", runs: activity.recent)
-                        }.padding(.trailing, 10)
-                    }
-                    .frame(height: min(265, CGFloat(activity.ongoing.count + activity.recent.count) * 26 + 55))
-                }
-                if !activity.reliable {
-                    Text("Some activity is unavailable").font(.system(size: 11)).foregroundStyle(.secondary)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private func activityGroup(_ title: String, runs: [AgentRun]) -> some View {
-        if !runs.isEmpty {
-            Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-            ForEach(runs, id: \.id) { run in
-                let label = runState(run.state)
-                HStack(spacing: 6) {
-                    Circle().fill(label.1).frame(width: 6, height: 6).accessibilityHidden(true)
-                    Text(run.provider).fontWeight(.medium)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16)
+                        .accessibilityHidden(true)
+                    Text(provider.name).font(.system(size: 13, weight: .medium))
                     Spacer(minLength: 4)
-                    Text(label.0).foregroundStyle(.secondary)
-                    Text(run.updatedAt, style: .time).foregroundStyle(.secondary).monospacedDigit()
+                    Circle().fill(provider.isRunning ? Color.green : Color.secondary.opacity(0.5))
+                        .frame(width: 6, height: 6).accessibilityHidden(true)
+                    Text(provider.label).font(.system(size: 12)).foregroundStyle(.secondary)
                 }
-                .font(.system(size: 11))
-                .frame(minHeight: 18)
                 .accessibilityElement(children: .combine)
             }
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .lidBlock()
     }
 
-    private func runState(_ state: AgentRunState) -> (String, Color) {
-        switch state {
-        case .running: ("Running", ink)
-        case .waiting: ("Needs input", .orange)
-        case .rateLimited: ("Rate limited", .orange)
-        case .unknown: ("Unknown", .secondary)
-        case .failed: ("Failed", .red)
-        case .finished: ("Finished", .green)
-        }
-    }
+    // MARK: Tools
 
     private var toolPage: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(spacing: 8) {
             pageTitle("Tools")
             row("Sleep timer", icon: "timer") { page = .timer }
-            Divider()
             row("Keep awake with lid open", icon: "display") { page = .keepOpen }
-            Divider()
             row("Cleaning lock", icon: "keyboard", detail: "Pause input for one minute.", trailing: nil) {
                 perform(.cleaning)
             }
-            Divider()
             row("System details", icon: "thermometer.medium") {
                 systemBack = .tools
                 page = .system
@@ -410,29 +326,39 @@ struct LidAwakePanel: View {
     }
 
     private var timerPage: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(spacing: 10) {
             pageTitle("Sleep timer", backTo: .tools)
             if let timer = status.timer { countdown(to: timer, label: "Sleep in") }
             Text("Put this Mac to sleep after a set time.")
                 .font(.system(size: 12)).foregroundStyle(.secondary)
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
                 ForEach([15, 30, 60], id: \.self) { value in
-                    Button(durationLabel(value)) {
+                    chip(durationLabel(value)) {
                         perform(.sleepTimer(value))
                         page = .home
-                    }.frame(maxWidth: .infinity)
+                    }
                 }
-            }.controlSize(.large)
+            }
             HStack(spacing: 8) {
                 TextField("Custom minutes", text: $customMinutes)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 14))
                     .accessibilityLabel("Custom minutes")
                     .onSubmit(startCustomTimer)
-                Button("Start", action: startCustomTimer).disabled(customDuration == nil)
+                Button(action: startCustomTimer) {
+                    LidRoundIcon(symbol: "arrow.up", onAccent: true)
+                }
+                .buttonStyle(.lidAccent)
+                .disabled(customDuration == nil)
+                .accessibilityLabel("Start timer")
+                .help("Start timer")
             }
+            .padding(.leading, 18)
+            .padding(.trailing, 6)
+            .frame(height: LidStyle.barHeight)
+            .lidGlass(in: Capsule())
             if status.timer != nil {
-                Button("Cancel timer") { perform(.sleepTimer(nil)); page = .home }
-                    .buttonStyle(.plain).foregroundStyle(ink).font(.system(size: 12, weight: .medium))
+                chip("Cancel timer") { perform(.sleepTimer(nil)); page = .home }
             }
         }
     }
@@ -449,7 +375,7 @@ struct LidAwakePanel: View {
     }
 
     private var keepOpenPage: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(spacing: 8) {
             pageTitle("Keep awake with lid open", backTo: .tools)
             if let date = status.openUntil {
                 if date == .distantFuture {
@@ -458,14 +384,19 @@ struct LidAwakePanel: View {
                     countdown(to: date, label: "Ends in")
                 }
             }
-            ForEach([30, 60, 120, 240, 0], id: \.self) { value in
-                row(value == 0 ? "Until turned off" : durationLabel(value), icon: value == 0 ? "infinity" : "clock", trailing: nil) {
-                    perform(.keepOpen(value == 0 ? nil : value))
-                    page = .home
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible())], spacing: 8) {
+                ForEach([30, 60, 120, 240], id: \.self) { value in
+                    chip(durationLabel(value)) {
+                        perform(.keepOpen(value))
+                        page = .home
+                    }
                 }
             }
+            row("Until turned off", icon: "infinity", trailing: nil) {
+                perform(.keepOpen(nil))
+                page = .home
+            }
             if status.openUntil != nil {
-                Divider()
                 row("End open-lid session", icon: "stop.circle", trailing: nil) {
                     perform(.stopOpen)
                     page = .home
@@ -475,22 +406,30 @@ struct LidAwakePanel: View {
     }
 
     private var systemPage: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(spacing: 12) {
             pageTitle("System details", backTo: systemBack)
-            if let battery = status.battery { metric("Battery", "\(battery)%\(status.pluggedIn ? ", plugged in" : "")") }
-            if let budget = status.batteryBudget, let used = status.batteryUsed {
-                metric("Battery budget", "\(used) of \(budget) percentage points used")
+            VStack(spacing: 9) {
+                if let battery = status.battery { metric("Battery", "\(battery)%\(status.pluggedIn ? ", plugged in" : "")") }
+                if let budget = status.batteryBudget, let used = status.batteryUsed {
+                    metric("Battery budget", "\(used) of \(budget) percentage points used")
+                }
+                metric("Thermal state", status.thermalState)
+                if let cpu = status.cpuTemperature { metric("CPU temperature", "\(cpu)°C") }
+                if let battery = status.batteryTemperature { metric("Battery temperature", "\(battery)°C") }
             }
-            metric("Thermal state", status.thermalState)
-            if let cpu = status.cpuTemperature { metric("CPU temperature", "\(cpu)°C") }
-            if let battery = status.batteryTemperature { metric("Battery temperature", "\(battery)°C") }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            .lidBlock()
             if let notice = status.notice {
-                Divider()
                 Text(notice).font(.system(size: 12)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 6)
             }
         }
     }
+
+    // MARK: Pieces
 
     private func metric(_ title: String, _ value: String) -> some View {
         HStack {
@@ -498,7 +437,7 @@ struct LidAwakePanel: View {
             Spacer()
             Text(value).fontWeight(.medium).monospacedDigit()
         }
-        .font(.system(size: 12))
+        .font(.system(size: 12.5))
         .accessibilityElement(children: .combine)
     }
 
@@ -509,51 +448,59 @@ struct LidAwakePanel: View {
                 ? String(format: "%d:%02d:%02d", remaining / 3600, (remaining / 60) % 60, remaining % 60)
                 : String(format: "%d:%02d", remaining / 60, remaining % 60)
             Label("\(label) \(formatted)", systemImage: "timer")
-                .monospacedDigit().font(.system(size: 12, weight: .semibold)).foregroundStyle(ink)
+                .monospacedDigit().font(.system(size: 12, weight: .semibold))
         }
     }
 
     private func pageTitle(_ title: String, backTo: Page = .home) -> some View {
-        HStack(spacing: 9) {
-            Button {
-                page = backTo
-            } label: {
-                Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold))
-                    .frame(width: 26, height: 26)
-                    .background(Color.secondary.opacity(0.11), in: RoundedRectangle(cornerRadius: 7))
-                    .contentShape(Rectangle())
+        ZStack {
+            Text(title).font(.system(size: 14, weight: .semibold))
+            HStack {
+                Button {
+                    page = backTo
+                } label: {
+                    LidRoundIcon(symbol: "chevron.left")
+                }
+                .buttonStyle(.lidRound)
+                .accessibilityLabel("Back")
+                Spacer()
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Back")
-            Text(title).font(.system(size: 15, weight: .semibold))
-            Spacer(minLength: 0)
         }
-        .padding(.bottom, 5)
+        .padding(.bottom, 2)
     }
 
+    /// A full-width glass row.
     private func row(_ title: String, icon: String, detail: String? = nil, trailing: String? = "chevron.right",
                      action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(alignment: .center, spacing: 9) {
-                Image(systemName: icon).foregroundStyle(ink).frame(width: 21)
+            HStack(spacing: 11) {
+                Image(systemName: icon).font(.system(size: 13, weight: .medium)).frame(width: 20)
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).fontWeight(.medium)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 13, weight: .medium))
                     if let detail {
                         Text(detail).font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                 }
                 Spacer(minLength: 1)
                 if let trailing {
-                    Image(systemName: trailing).font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(trailing == "checkmark" ? ink : Color.secondary)
+                    Image(systemName: trailing).font(.system(size: 10, weight: .bold)).foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
                 }
             }
-            .font(.system(size: 12))
-            .padding(.vertical, 8)
-            .contentShape(Rectangle())
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: detail == nil ? LidStyle.rowHeight : LidStyle.rowHeight + 8)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.lidPill)
+    }
+
+    /// A short glass button that shares its row equally.
+    private func chip(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 13, weight: .medium))
+                .frame(maxWidth: .infinity, minHeight: LidStyle.rowHeight - 4)
+        }
+        .buttonStyle(.lidPill)
     }
 
     private func durationLabel(_ minutes: Int) -> String {

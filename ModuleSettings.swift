@@ -27,7 +27,7 @@ private enum SettingsCategory: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .general: "Startup, display behavior, and heat protection."
-        case .agents: "Monitor local agents and decide when their work is finished."
+        case .agents: "Keep your Mac awake while Codex or Claude Code is running."
         case .power: "Choose how LidAwake behaves on battery and AC power."
         case .sessions: "Set defaults for idle sleep, tracked jobs, and timers."
         case .devices: "Control sound, input, privacy, and removable drives."
@@ -100,15 +100,12 @@ private struct SettingsGroup: Identifiable {
             ]
         case .agents:
             [
-                .init("Activity", [
-                    .init("agentStatus", "Show agent activity"),
-                    .init("agentNotifications", "Agent notifications",
-                          detail: "Notify when an agent finishes, fails, or needs input.")
-                ]),
                 .init("Session behavior", [
-                    .init("armWhileAgents", "Arm automatically during agent work"),
-                    .init("ignoreHistoricalUnknown", "Ignore old unknown runs",
-                          detail: "Use this if old runs you know have ended are keeping the Mac awake."),
+                    .init("agentStatus", "Show open agents in the menu bar panel"),
+                    .init("armWhileAgents", "Arm automatically during agent work",
+                          detail: "Pauses at \(AwakePolicy.defaultLowBatteryLimit)% battery or less. Plug in to resume."),
+                    .init("ignoreHistoricalUnknown", "Ignore old incomplete sessions",
+                          detail: "Applies when you start a session to wait for work to finish."),
                     .init("sleepUntilReset", "Sleep until usage limits reset",
                           detail: "Requires AC power and a reset time reported by the agent."),
                     .init("resumeCodexAtReset", "Ask Codex to continue after wake", when: "sleepUntilReset")
@@ -119,10 +116,8 @@ private struct SettingsGroup: Identifiable {
                     .init("agentScreenCheck", "Check screen capture", .action)
                 ]),
                 .init("Status light shortcuts", [
-                    .init("agentLightActiveShortcut", "Working", .text),
-                    .init("agentLightWaitingShortcut", "Needs input", .text),
-                    .init("agentLightFinishedShortcut", "Finished", .text),
-                    .init("agentLightFailedShortcut", "Failed", .text)
+                    .init("agentLightActiveShortcut", "Running", .text),
+                    .init("agentLightFinishedShortcut", "Not running", .text)
                 ])
             ]
         case .power:
@@ -235,12 +230,19 @@ final class ModuleSettings: ObservableObject {
     func show() {
         if controller == nil {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 745, height: 585),
-                                  styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                                  styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
                                   backing: .buffered, defer: false)
             window.title = "LidAwake Settings"
+            // The whole window is one glass slab, drawn by SettingsView, so the title bar gets out of the way.
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.isMovableByWindowBackground = true
+            window.isOpaque = false
+            window.backgroundColor = .clear
             window.minSize = NSSize(width: 600, height: 460)
             window.isReleasedWhenClosed = false
             window.contentViewController = NSHostingController(rootView: SettingsView(settings: self))
+            window.setContentSize(NSSize(width: 745, height: 585))
             window.center()
             controller = NSWindowController(window: window)
         }
@@ -470,94 +472,82 @@ final class ModuleSettings: ObservableObject {
 
 private struct SettingsView: View {
     @ObservedObject var settings: ModuleSettings
-    @Environment(\.colorScheme) private var colorScheme
     @State private var selection = SettingsCategory.general
-    private let accent = Color(red: 0.31, green: 0.23, blue: 0.78)
 
     var body: some View {
         HStack(spacing: 0) {
             sidebar
-            Rectangle().fill(Color.secondary.opacity(0.18)).frame(width: 1)
-            VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(selection.rawValue).font(.system(size: 25, weight: .semibold))
-                    Text(selection.detail).font(.system(size: 12)).foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 26)
-                .padding(.top, 20)
-                .padding(.bottom, 16)
-                Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 17) {
-                        ForEach(SettingsGroup.forCategory(selection)) { group in
-                            groupView(group)
-                        }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(selection.rawValue).font(.system(size: 24, weight: .semibold))
+                        Text(selection.detail).font(.system(size: 12.5)).foregroundStyle(.secondary)
                     }
-                    .padding(.horizontal, 26)
-                    .padding(.vertical, 19)
+                    .padding(.leading, 16)
+                    ForEach(SettingsGroup.forCategory(selection)) { group in
+                        groupView(group)
+                    }
                 }
-                .id(selection)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.leading, 8)
+                .padding(.trailing, 20)
+                .padding(.top, 4)
+                .padding(.bottom, 22)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .background(Color(nsColor: .windowBackgroundColor))
+            .id(selection)
         }
-        .tint(accent)
         .frame(minWidth: 600, minHeight: 460)
+        .background { Color.clear.lidSlab(cornerRadius: 0).ignoresSafeArea() }
     }
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(SettingsCategory.allCases) { category in
+                let selected = selection == category
                 Button {
                     selection = category
                 } label: {
-                    Label {
-                        Text(category.rawValue).font(.system(size: 13, weight: selection == category ? .semibold : .medium))
-                    } icon: {
-                        Image(systemName: category.icon).frame(width: 19)
+                    HStack(spacing: 10) {
+                        Image(systemName: category.icon).font(.system(size: 13, weight: .medium)).frame(width: 20)
+                        Text(category.rawValue).font(.system(size: 13, weight: selected ? .semibold : .medium))
+                        Spacer(minLength: 0)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 8)
-                    .padding(.horizontal, 10)
-                    .foregroundStyle(selection == category ? Color.white : Color.primary)
-                    .background(selection == category ? accent : Color.clear, in: RoundedRectangle(cornerRadius: 7))
-                    .contentShape(Rectangle())
+                    .foregroundStyle(selected ? Color.primary : Color.secondary)
+                    .padding(.horizontal, 14)
+                    .frame(height: 36)
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selection == category ? .isSelected : [])
+                .buttonStyle(SidebarPillStyle(selected: selected))
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
             Spacer(minLength: 12)
             if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
                 Text("LidAwake \(version)")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.tertiary)
                     .font(.system(size: 11))
-                    .padding(.leading, 10)
+                    .padding(.leading, 14)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 17)
-        .frame(width: 162)
-        .background(Color(nsColor: .underPageBackgroundColor))
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 14)
+        .frame(width: 184)
     }
 
     @ViewBuilder private func groupView(_ group: SettingsGroup) -> some View {
         let rows = group.rows.filter { row in row.visibleWhenEnabled.map(settings.isOn) ?? true }
         if !rows.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(group.title).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-                    .padding(.leading, 1)
+            VStack(alignment: .leading, spacing: 7) {
+                Text(group.title).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
+                    .padding(.leading, 16)
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(rows) { row in
                         settingView(row)
-                        if row.id != rows.last?.id { Divider().padding(.horizontal, 12) }
+                        if row.id != rows.last?.id {
+                            Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1).padding(.horizontal, 16)
+                        }
                     }
                 }
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(Color.secondary.opacity(colorScheme == .dark ? 0.23 : 0.16))
-                        .allowsHitTesting(false)
-                }
+                .lidBlock()
             }
         }
     }
@@ -575,8 +565,9 @@ private struct SettingsView: View {
             Spacer(minLength: 6)
             control(row)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 16)
+        .frame(minHeight: 44)
+        .padding(.vertical, row.detail == nil ? 0 : 6)
     }
 
     @ViewBuilder private func control(_ row: SettingRow) -> some View {
@@ -588,19 +579,18 @@ private struct SettingsView: View {
             ))
             .toggleStyle(.switch)
             .labelsHidden()
-            .controlSize(.small)
             .disabled(!settings.available(row.key))
         case .text, .number:
             SettingEntry(settings: settings, row: row, saved: settings.value(for: row.key))
-                .frame(width: row.kind == .number ? 69 : 168)
+                .frame(width: row.kind == .number ? 72 : 178)
         case .volume:
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
                 Slider(value: Binding(get: { settings.closeVolume }, set: settings.setCloseVolume), in: 0...1)
-                    .frame(width: 99)
+                    .frame(width: 120)
                     .accessibilityLabel(row.title)
-                    .controlSize(.small)
-                Text("\(Int(settings.closeVolume * 100))%").font(.system(size: 11))
+                Text("\(Int(settings.closeVolume * 100))%").font(.system(size: 11.5))
                     .monospacedDigit().foregroundStyle(.secondary)
+                    .frame(width: 34, alignment: .trailing)
             }
         case .thermalLimit:
             Picker(row.title, selection: Binding(get: { settings.heatLimit }, set: settings.setHeatLimit)) {
@@ -609,7 +599,8 @@ private struct SettingsView: View {
                 }
             }
             .labelsHidden()
-            .frame(width: 186)
+            .lidSystemGlass()
+            .fixedSize()
         case .sessionMode:
             Picker(row.title, selection: Binding(get: { settings.preferredMode }, set: settings.setPreferredMode)) {
                 ForEach(AwakeMode.panelModes, id: \.self) { mode in
@@ -617,13 +608,43 @@ private struct SettingsView: View {
                 }
             }
             .labelsHidden()
-            .frame(width: 150)
+            .lidSystemGlass()
+            .fixedSize()
         case .action:
             Button(row.actionTitle) { settings.command(row.key) }
-                .controlSize(.small)
+                .lidSystemGlass()
                 .accessibilityLabel(row.title)
         case .note:
             EmptyView()
+        }
+    }
+}
+
+/// A sidebar row: a glass pill when selected, bare text otherwise.
+private struct SidebarPillStyle: ButtonStyle {
+    var selected: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        Row(configuration: configuration, selected: selected)
+    }
+
+    private struct Row: View {
+        let configuration: Configuration
+        let selected: Bool
+        @State private var hovering = false
+
+        var body: some View {
+            Group {
+                if selected {
+                    configuration.label.lidGlass(in: Capsule())
+                } else {
+                    configuration.label
+                        .background(Color.primary.opacity(hovering ? 0.07 : 0), in: Capsule())
+                }
+            }
+            .contentShape(Capsule())
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .onHover { hovering = $0 }
         }
     }
 }
@@ -640,8 +661,12 @@ private struct SettingEntry: View {
             get: { draft ?? saved },
             set: { draft = $0 }
         ))
-        .textFieldStyle(.roundedBorder)
+        .textFieldStyle(.plain)
+        .font(.system(size: 13))
         .multilineTextAlignment(row.kind == .number ? .trailing : .leading)
+        .padding(.horizontal, 12)
+        .frame(height: 28)
+        .background(Color.primary.opacity(focused ? 0.13 : 0.07), in: Capsule())
         .accessibilityLabel(row.title)
         .focused($focused)
         .onSubmit(commit)

@@ -14,7 +14,8 @@ enum AgentActivityTests {
             try keepsAnUncertainRolloutUnreliableUntilTerminalEvidence()
             try resolvesChildEvidenceAcrossRetention()
             try detectsAnInPlaceRewrite()
-            print("10 agent activity tests passed")
+            try detectsProgressWhenStartingMidTurn()
+            print("11 agent activity tests passed")
         } catch {
             FileHandle.standardError.write(Data("Agent activity test failed: \(error)\n".utf8))
             exit(1)
@@ -195,6 +196,19 @@ enum AgentActivityTests {
         try expect(f.monitor.scan(now: f.now).runs.count(of: .unknown) == 0, "Observed child completion resolves its placeholder")
         try expect(f.monitor.scan(now: f.now.addingTimeInterval(90_000)).runs.isEmpty, "A resolved placeholder must never reappear after terminal retention")
         try expect(f.monitor.scan(now: f.now.addingTimeInterval(90_100)).runs.isEmpty, "Retiring child history must preserve the resolved dependency")
+    }
+
+    static func detectsProgressWhenStartingMidTurn() throws {
+        let f = try Fixture()
+        let padding = String(repeating: " ", count: 1_048_600)
+        let progress = codexEvent("item_completed", "long-turn", second: 2)
+        try f.codex("root", [codexEvent("task_started", "long-turn", second: 1), padding, progress])
+        let snapshot = f.monitor.scan(now: f.now)
+        try expect(snapshot.runs.count(of: .running) == 1, "LidAwake launched mid-turn should recognize live Codex progress outside the start window")
+        try f.append(codexEvent("task_complete", "long-turn", second: 3), to: f.codexPath("root"))
+        try f.append(codexEvent("item_completed", "long-turn", second: 4), to: f.codexPath("root"))
+        let settled = f.monitor.scan(now: f.now)
+        try expect(settled.runs.count(of: .running) == 0, "Late progress must not reopen completed turns")
     }
 
     static func detectsAnInPlaceRewrite() throws {

@@ -15,7 +15,10 @@ struct AwakePolicyTests {
         batteryBudgetAccumulatesAcrossCharging()
         manualDisarmSuppressesCurrentTriggers()
         timerDoesNotBypassPowerState()
-        print("10 awake policy checks passed")
+        lowBatteryReleasesOnPowerRecovery()
+        lowBatteryPauseIsTemporaryAndExplained()
+        powerRecoveryRespectsDeliberateStops()
+        print("13 awake policy checks passed")
     }
 
     static func input(_ seconds: TimeInterval, closed: Bool = true, onAC: Bool = true,
@@ -110,6 +113,59 @@ struct AwakePolicyTests {
         precondition(pending.sleepReason == .agentsFinished)
         let forced = policy.update(input(90, onAC: false, battery: 75, actualHold: true))
         precondition(forced.sleepReason == .batteryBudget)
+    }
+
+    static func lowBatteryReleasesOnPowerRecovery() {
+        var policy = AwakePolicy()
+        let agents: Set<String> = ["Agents are working"]
+        precondition(policy.update(input(0, onAC: false, battery: 16, agents: .active, automatic: agents)).closedHold)
+        let cutoff = policy.update(input(1, onAC: false, battery: 15, agents: .active, automatic: agents, actualHold: true))
+        precondition(!cutoff.closedHold && cutoff.sleepReason == .lowBattery)
+        let wake = policy.update(input(2, closed: false, onAC: false, battery: 14, agents: .active, automatic: agents))
+        precondition(!wake.closedHold && wake.sleepReason == nil)
+        let pluggedIn = policy.update(input(3, closed: false, onAC: true, battery: 14, agents: .active, automatic: agents))
+        guard pluggedIn.closedHold && pluggedIn.sleepReason == nil else {
+            print("FAIL: Connecting power must resume the same running agent after a low-battery cutoff")
+            exit(1)
+        }
+    }
+
+    static func lowBatteryPauseIsTemporaryAndExplained() {
+        var policy = AwakePolicy()
+        let agents: Set<String> = ["Agents are working"]
+        let low = input(0, closed: false, onAC: false, battery: 15, automatic: agents)
+        let paused = policy.update(low)
+        precondition(!paused.closedHold && paused.sleepReason == nil && paused.autoArmPause == .lowBattery(15))
+        let closed = policy.update(input(1, onAC: false, battery: 14, automatic: agents))
+        precondition(!closed.closedHold && closed.sleepReason == nil, "Do not repeatedly request sleep")
+        let recovered = policy.update(input(2, onAC: false, battery: 16, automatic: agents))
+        precondition(recovered.closedHold && recovered.autoArmPause == nil)
+        _ = policy.update(input(3, onAC: false, battery: 14, automatic: agents, actualHold: true))
+        let finished = policy.update(input(4, onAC: true, battery: 14))
+        precondition(!finished.closedHold && finished.autoArmPause == nil, "Finished work must stay off")
+    }
+
+    static func powerRecoveryRespectsDeliberateStops() {
+        var policy = AwakePolicy()
+        let agents: Set<String> = ["Agents are working"]
+        policy.disarm(automatic: agents)
+        let low = input(0, onAC: false, battery: 14, automatic: agents)
+        _ = policy.update(low)
+        let ac = input(1, onAC: true, battery: 14, automatic: agents)
+        let stopped = policy.update(ac)
+        precondition(!stopped.closedHold && stopped.autoArmPause == .manualStop)
+        _ = policy.update(input(2))
+        precondition(policy.update(ac).closedHold)
+        policy.sleepAt = start
+        precondition(policy.update(ac).sleepReason == .timer)
+        let afterTimer = policy.update(ac)
+        precondition(!afterTimer.closedHold && afterTimer.autoArmPause == .timer)
+        policy.arm(.indefinite, untilOpen: false)
+        policy.batteryBudget = 1
+        _ = policy.update(input(3, onAC: false, battery: 80, automatic: agents))
+        precondition(policy.update(input(4, onAC: false, battery: 79, automatic: agents)).sleepReason == .batteryBudget)
+        let afterBudget = policy.update(ac)
+        precondition(!afterBudget.closedHold && afterBudget.autoArmPause == .batteryBudget)
     }
 
     static func manualDisarmSuppressesCurrentTriggers() {

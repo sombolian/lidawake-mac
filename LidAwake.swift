@@ -153,7 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let defaults = UserDefaults.standard
     lazy var sessions = LidSessions(app: self)
     lazy var moduleSettings = ModuleSettings(app: self)
-    private let panel = NSPopover()
+    private let panel = GlassPanel()
     private let panelModel = LidAwakePanelModel()
     private var sessionControlStarted = false
 
@@ -177,7 +177,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.target = self
         item.button?.action = #selector(clicked)
-        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        // Toggle on press, before the status button finishes tracking the click.
+        item.button?.sendAction(on: [.leftMouseDown, .rightMouseUp])
 
         if defaults.object(forKey: "didFirstRun") == nil {
             defaults.set(true, forKey: "didFirstRun")
@@ -372,12 +373,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func clicked() {
         let e = NSApp.currentEvent
         if e?.type == .rightMouseUp || e?.modifierFlags.contains(.control) == true {
-            panel.performClose(nil)
+            panel.close()
             item.menu = contextMenu()
             item.button?.performClick(nil)
             item.menu = nil
         } else if panel.isShown {
-            panel.performClose(nil)
+            panel.close()
         } else {
             showPanel()
         }
@@ -459,22 +460,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func showPanel() {
         guard let button = item.button else { return }
         panelModel.update(sessions.panelSnapshot())
-        let root = LidAwakePanel(model: panelModel, icon: NSApp.applicationIconImage) { [weak self] action in
+        let root = LidAwakePanel(model: panelModel) { [weak self] action in
             self?.performPanelAction(action)
         }
-        let host = NSHostingController(rootView: root)
-        host.sizingOptions = [.preferredContentSize]
-        panel.behavior = .transient
-        panel.contentViewController = host
-        panel.contentSize = host.view.fittingSize
-        panel.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        host.view.window?.makeKey()
+        panel.show(root, under: button)
     }
 
     private func performPanelAction(_ action: PanelAction) {
         switch action {
         case .start(let mode):
-            if !permissionInstalled || (heatProtection && tooHotReason() != nil) { panel.performClose(nil) }
+            if !permissionInstalled || (heatProtection && tooHotReason() != nil) { panel.close() }
             sessions.arm(mode, interactive: true)
         case .stop:
             sessions.disarm(interactive: true)
@@ -487,13 +482,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .settings:
             showSettings()
         case .cleaning:
-            panel.performClose(nil)
+            panel.close()
             sessions.cleaningLock()
         }
     }
 
     @objc private func showSettings() {
-        panel.performClose(nil)
+        panel.close()
         moduleSettings.show()
     }
 

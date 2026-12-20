@@ -13,4 +13,7 @@ done
 swiftc -target "$target" -warnings-as-errors -parse-as-library \
     AwakePolicy.swift AgentActivity.swift PanelState.swift tests/PanelStateTests.swift -o "$test_dir/PanelState"
 "$test_dir/PanelState"
+swiftc -target "$target" -warnings-as-errors -parse-as-library \
+    GlassPanel.swift GlassStyle.swift tests/GlassPanelTests.swift -o "$test_dir/GlassPanel"
+"$test_dir/GlassPanel"
 zsh -n scripts/lidawake

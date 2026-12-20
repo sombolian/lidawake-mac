@@ -344,8 +344,43 @@ private struct JobProcess: Codable, Hashable {
         if let current = Self.read(pid) { return current.identity == self && current.running }
         return kill(pid, 0) == -1 && errno == ESRCH ? false : nil
     }
+}
 
-    static func downloads() -> Set<Self>? {
+// Reuse the existing download scan for CLI presence. Only inspect executable
+// names and paths, never command arguments or the contents of a running task.
+struct RunningSoftware {
+    let apps: Set<String>
+    private(set) var openAgents: Set<String> = []
+    fileprivate var downloads: Set<JobProcess>?
+
+    init(apps: Set<String>) {
+        self.apps = apps
+        if apps.contains("com.openai.codex") { openAgents.insert("Codex") }
+    }
+
+    mutating func observe(name: String, path: @autoclosure () -> String) {
+        switch name {
+        case "codex" where !path().contains("/app-server-daemon/"): openAgents.insert("Codex")
+        case "claude", "claude-code": openAgents.insert("Claude Code")
+        default: break
+        }
+    }
+
+    private static func executable(_ pid: pid_t) -> String {
+        var buffer = [UInt8](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        return String(decoding: buffer.prefix(max(0, Int(length))), as: UTF8.self)
+    }
+
+    static func read() -> Self {
+        var result = Self(apps: Set(NSWorkspace.shared.runningApplications.compactMap {
+            $0.isTerminated ? nil : $0.bundleIdentifier
+        }))
+        result.downloads = result.scanProcesses()
+        return result
+    }
+
+    private mutating func scanProcesses() -> Set<JobProcess>? {
         let size = proc_listpids(UInt32(PROC_UID_ONLY), geteuid(), nil, 0)
         guard size > 0 else { return nil }
         let stride = MemoryLayout<pid_t>.stride
@@ -356,10 +391,13 @@ private struct JobProcess: Codable, Hashable {
         }
         guard count > 0, Int(count) < capacity * stride else { return nil }
         let names = Set(["curl", "wget", "wget2"])
-        return Set(pids.prefix(Int(count) / stride).compactMap { pid in
-            guard pid > 0, let process = read(pid), process.running, names.contains(process.name) else { return nil }
-            return process.identity
-        })
+        var found = Set<JobProcess>()
+        for pid in pids.prefix(Int(count) / stride) where pid > 0 {
+            guard let process = JobProcess.read(pid), process.running else { continue }
+            observe(name: process.name, path: Self.executable(pid))
+            if names.contains(process.name) { found.insert(process.identity) }
+        }
+        return found
     }
 }
 
@@ -395,12 +433,11 @@ final class AutomationMonitor {
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    func scan(now: Date, onAC: Bool, lidClosed: Bool, agentsWorking: Bool) -> AutomationSnapshot {
+    func scan(now: Date, onAC: Bool, lidClosed: Bool, agentsWorking: Bool,
+              software: RunningSoftware = .read()) -> AutomationSnapshot {
         let rule = importedRule
         var signals = AutomationSignals()
-        signals.apps = Set(NSWorkspace.shared.runningApplications.compactMap {
-            $0.isTerminated ? nil : $0.bundleIdentifier
-        })
+        signals.apps = software.apps
         if defaults.string(forKey: "armWiFiSSID")?.isEmpty == false || rule?.needsWiFi == true {
             signals.wifiSSID = CWWiFiClient.shared().interface()?.ssid()
         }
@@ -410,7 +447,7 @@ final class AutomationMonitor {
         signals.connections = AutomationProbe.run("/usr/sbin/netstat", ["-an", "-p", "tcp"])
             .flatMap { String(data: $0, encoding: .utf8) }
             .flatMap(AutomationProbe.connections)
-        (signals.jobsActive, signals.jobsKnown) = observeJobs()
+        (signals.jobsActive, signals.jobsKnown) = observeJobs(discovered: software.downloads)
         return evaluate(now: now, onAC: onAC, lidClosed: lidClosed, agentsWorking: agentsWorking, signals: signals)
     }
 
@@ -511,11 +548,10 @@ final class AutomationMonitor {
         return connected.union(disconnectedSince.keys)
     }
 
-    private func observeJobs() -> (active: Bool, known: Bool) {
+    private func observeJobs(discovered: Set<JobProcess>?) -> (active: Bool, known: Bool) {
         let beforeRegistration = registeredJobs
         let beforeDownload = downloadJobs
         let backup = AutomationProbe.run("/usr/bin/tmutil", ["status", "-X"]).flatMap(AutomationProbe.timeMachineRunning)
-        let discovered = JobProcess.downloads()
         downloadJobs.formUnion(discovered ?? [])
         let processes = registeredJobs.union(downloadJobs)
         var known = backup != nil && discovered != nil

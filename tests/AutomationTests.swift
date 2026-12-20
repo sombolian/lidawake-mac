@@ -11,6 +11,15 @@ private func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
 @main
 struct AutomationTests {
     static func main() throws {
+        var software = RunningSoftware(apps: ["com.anthropic.claudefordesktop"])
+        software.observe(name: "codex", path: "/.codex/packages/app-server-daemon/releases/123/bin/codex")
+        software.observe(name: "Claude", path: "/Applications/Claude.app/Contents/MacOS/Claude")
+        expect(software.openAgents.isEmpty, "The background Codex daemon and regular Claude chat are not coding sessions")
+        software.observe(name: "claude", path: "/usr/local/bin/claude")
+        software.observe(name: "codex", path: "/usr/local/bin/codex")
+        expect(software.openAgents == ["Claude Code", "Codex"], "Both terminal clients are visible")
+        expect(RunningSoftware(apps: ["com.openai.codex"]).openAgents == ["Codex"], "Recognize the desktop app by bundle ID")
+
         let iso = ISO8601DateFormatter()
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!

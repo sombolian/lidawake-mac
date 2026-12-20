@@ -32,16 +32,23 @@ struct AwakeInputs {
     var actualHold = false
 }
 
+enum AutoArmPause: Equatable {
+    case lowBattery(Int), manualStop, externalChange, batteryBudget, timer
+    case disabled, heat, permission, systemDenied
+}
+
 struct AwakeDecision {
     let closedHold: Bool
     let idleHold: Bool
     let reasons: [String]
     let sleepReason: SleepReason?
+    var autoArmPause: AutoArmPause?
 }
 
 struct AwakePolicy {
     var batteryBudget: Int?
-    var lowBatteryLimit = 15
+    static let defaultLowBatteryLimit = 15
+    var lowBatteryLimit = Self.defaultLowBatteryLimit
     var idleThreshold: TimeInterval = 300
     var grace: TimeInterval = 60
     var sleepAt: Date?
@@ -53,6 +60,7 @@ struct AwakePolicy {
     private var observedWork = false
     private var pendingCompletion: SleepReason?
     private var blockedAutomatic: Set<String> = []
+    private var blockReason: AutoArmPause = .manualStop
     private var previousBattery: Int?
     private(set) var openLidDeadline: Date?
 
@@ -65,11 +73,16 @@ struct AwakePolicy {
         blockedAutomatic.removeAll()
     }
 
-    mutating func disarm(automatic: Set<String>) {
+    mutating func disarm(automatic: Set<String>, reason: AutoArmPause = .manualStop) {
+        clearSession()
+        blockedAutomatic = automatic
+        blockReason = reason
+    }
+
+    private mutating func clearSession() {
         clearMode()
         openLidDeadline = nil
         sleepAt = nil
-        blockedAutomatic = automatic
         resetBattery()
     }
 
@@ -87,7 +100,15 @@ struct AwakePolicy {
 
     mutating func update(_ input: AwakeInputs) -> AwakeDecision {
         blockedAutomatic.formIntersection(input.automatic)
-        let automatic = input.automatic.subtracting(blockedAutomatic)
+        let eligible = input.automatic.subtracting(blockedAutomatic)
+        // Power is a live constraint. A manual stop, timer or budget instead waits
+        // for the current trigger to end before allowing another automatic hold.
+        let lowBattery = !input.onAC && input.battery.map { $0 <= lowBatteryLimit } == true
+        let automatic = lowBattery ? [] : eligible
+        let pause: AutoArmPause?
+        if !eligible.isEmpty && lowBattery { pause = .lowBattery(lowBatteryLimit) }
+        else if eligible.isEmpty && !blockedAutomatic.isEmpty { pause = blockReason }
+        else { pause = nil }
 
         if wasClosed && !input.closed && untilOpen {
             clearMode()
@@ -100,18 +121,20 @@ struct AwakePolicy {
 
         if input.closed && (input.actualHold || mode != nil || !automatic.isEmpty) {
             updateBattery(input)
-            if !input.onAC, let battery = input.battery, battery <= lowBatteryLimit {
-                return endSession(input, reason: .lowBattery)
+            if lowBattery {
+                clearSession()
+                return AwakeDecision(closedHold: false, idleHold: false, reasons: [], sleepReason: .lowBattery,
+                                     autoArmPause: pause)
             }
             if let budget = batteryBudget, batteryUsed >= budget {
-                return endSession(input, reason: .batteryBudget)
+                return endSession(input, reason: .batteryBudget, pause: .batteryBudget)
             }
         } else {
             resetBattery()
         }
 
         if let deadline = sleepAt, input.now >= deadline {
-            return endSession(input, reason: .timer)
+            return endSession(input, reason: .timer, pause: .timer)
         }
 
         if input.closed {
@@ -157,11 +180,13 @@ struct AwakePolicy {
         let closedHold = mode != nil || !automatic.isEmpty
         let reason = input.closed && !closedHold ? pendingCompletion : nil
         if reason != nil { pendingCompletion = nil }
-        return AwakeDecision(closedHold: closedHold, idleHold: idleHold, reasons: reasons, sleepReason: reason)
+        return AwakeDecision(closedHold: closedHold, idleHold: idleHold, reasons: reasons, sleepReason: reason,
+                             autoArmPause: closedHold ? nil : pause)
     }
 
-    mutating func sleepForReset(_ input: AwakeInputs) -> AwakeDecision {
-        endSession(input, reason: .rateLimit)
+    mutating func sleepForReset() -> AwakeDecision {
+        clearSession()
+        return AwakeDecision(closedHold: false, idleHold: false, reasons: [], sleepReason: .rateLimit)
     }
 
     private mutating func updateBattery(_ input: AwakeInputs) {
@@ -218,9 +243,10 @@ struct AwakePolicy {
         pendingCompletion = nil
     }
 
-    private mutating func endSession(_ input: AwakeInputs, reason: SleepReason) -> AwakeDecision {
-        disarm(automatic: input.automatic)
-        return AwakeDecision(closedHold: false, idleHold: false, reasons: [], sleepReason: reason)
+    private mutating func endSession(_ input: AwakeInputs, reason: SleepReason, pause: AutoArmPause) -> AwakeDecision {
+        disarm(automatic: input.automatic, reason: pause)
+        return AwakeDecision(closedHold: false, idleHold: false, reasons: [], sleepReason: reason,
+                             autoArmPause: input.automatic.isEmpty ? nil : pause)
     }
 
     private func label(for mode: AwakeMode) -> String {

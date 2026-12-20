@@ -36,9 +36,19 @@ LidAwake monitors your Mac’s temperature and pauses when it gets too hot, even
   <img src="assets/states.png" width="620" alt="Three icon states: a laptop with a sun means stays awake, with a moon means sleeps normally, with a flame means paused for heat">
 </p>
 
-- **Click** the icon to see the current session, pick a mode, and start or end a session.
-- **Tools** opens the sleep timer, open-lid controls, cleaning lock, and system details. **Activity** shows individual agent runs.
+- **Click** the icon to open the panel. Click it again or press Escape to close it without ending your session.
+- **Tools** opens the sleep timer, open-lid controls, cleaning lock, and system details.
 - **Settings** contains heat protection, battery limits, and the other modules. Right-click the icon for quick session actions and Quit.
+
+On macOS 26 and later, the panel and Settings use Liquid Glass. The panel opens with a short spring animation, or a fade if Reduce Motion is on. [Build from source](#build-from-source) for the latest interface and auto-arm fixes.
+
+## Automatic arming
+
+Enable **Settings → Agents → Arm automatically during agent work**. The panel shows one row per open coding client, marked **Running** or **Not running**. When no clients are open, the rows disappear. You can hide the rows without turning off automatic arming.
+
+Only active work triggers auto-arm. Waiting for input, usage limits, and older sessions with incomplete records do not keep it on. When the last agent stops working, LidAwake releases the automatic hold. Other active rules and manually started sessions still apply.
+
+At 15% battery or less, **Auto-arm paused** explains the cutoff in the panel. Plugging in or returning above 15% restores auto-arm if work is still running. Ending a session manually, reaching a battery budget, or finishing a sleep timer keeps the current trigger off until it ends or you start a new session.
 
 ## Sleep after Claude Code and Codex finish
 
@@ -46,7 +56,7 @@ The panel and controls below are available in the Apple Silicon beta. [LidAwake 
 
 Open LidAwake, select **Until agents finish**, click **Start session**, and close your MacBook. LidAwake reads the local activity files already written by Claude Code and Codex. It tracks overlapping chats, subagents, and background work when their completion is observable. No hooks or changes to your agent settings are needed.
 
-After the last tracked job finishes, LidAwake waits 60 seconds before requesting sleep. New activity cancels the countdown. If a tracked job has no completion signal, LidAwake shows its status as unavailable and keeps the session awake. Configure notifications under **Settings → Agents** or set the preferred mode under **Settings → General**.
+After the last tracked job finishes, LidAwake waits 60 seconds before requesting sleep. New activity cancels the countdown. This manually selected mode keeps the Mac awake when a tracked job has no completion signal. Set your preferred mode under **Settings → General**.
 
 ## More ways to keep awake and sleep
 
@@ -197,7 +207,7 @@ LidAwake is plain Swift and AppKit, compiled with `swiftc` by `build.sh`. There 
 - **`AwakePolicy.swift`** decides whether a session should stay awake, from agent and job activity, power state, timers and manual controls.
 - **`AgentActivity.swift`** reads the local Claude Code and Codex activity files.
 - **`LidSessions.swift`**, **`PowerModules.swift`**, **`DeviceModules.swift`**, **`Automation.swift`** and **`ModuleSettings.swift`** hold the session modes, the power and device options and the JSON rules.
-- **`LidAwakePanel.swift`** and **`PanelState.swift`** are the menu bar panel and its state.
+- **`LidAwakePanel.swift`** and **`PanelState.swift`** define the menu bar panel and its state. **`GlassPanel.swift`** handles opening and closing, and **`GlassStyle.swift`** provides shared controls.
 - **`VirtualDisplay.m`** is the small Objective-C piece behind Agent Screen.
 - **`MakeIcon.swift`** draws the app icon in code, so there are no design files to maintain.
 - **`scripts/lidawake`** is the command-line helper bundled into the app.

@@ -15,8 +15,7 @@ final class LidSessions {
     private var agentSnapshot: AgentSnapshot?
     private var automationSnapshot: AutomationSnapshot?
     private var observeInFlight = false
-    private var agentStates: [String: AgentRunState] = [:]
-    private var haveAgentBaseline = false
+    private var agentActivity = AgentActivity(runs: [], openProviders: [])
     private var lastStatus = ""
     private var statusWrittenAt = Date.distantPast
     private var powerSample = MacPower.read()
@@ -36,7 +35,6 @@ final class LidSessions {
     private var armDate = Date.distantPast
     private var precedingUnknown: [String: Date] = [:]
     private var observedAt = Date.distantPast
-    private var agentTriggerHeld = false
     private var resetResumeID: String?
     private var closedAt: Date?
     private var sleptWithLidClosed = false
@@ -114,7 +112,8 @@ final class LidSessions {
             if let reason = self.pendingSleep {
                 self.pendingSleep = nil
                 self.pendingSleepAccepted = false
-                self.record(reason.rawValue)
+                if reason == .lowBattery { self.app?.log(reason.rawValue) }
+                else { self.record(reason.rawValue) }
             }
         })
         workspaceObservers.append(center.addObserver(forName: NSWorkspace.didWakeNotification,
@@ -277,17 +276,14 @@ final class LidSessions {
         var holds = automationSnapshot?.holds ?? []
         if defaults.bool(forKey: "armWhilePluggedIn"), powerSample.onAC { holds.insert("Connected to power") }
         if defaults.bool(forKey: "homeServer") { holds.insert("Home Server") }
-        if defaults.bool(forKey: "armWhileAgents") {
-            let work = agentWork()
-            if work == .active { agentTriggerHeld = true }
-            if work == .complete { agentTriggerHeld = false }
-            if agentTriggerHeld { holds.insert("Agents are working") }
-        } else {
-            agentTriggerHeld = false
+        if defaults.bool(forKey: "armWhileAgents"), agentActivity.isRunning {
+            holds.insert("Agents are working")
         }
         return holds
     }
 
+    // Explicit finish-and-sleep modes wait for completion evidence. Auto-arm
+    // follows live running work only, independent of any historical gaps.
     private func agentWork() -> WorkState {
         guard let snapshot = agentSnapshot else { return .unknown }
         let relevant = snapshot.runs.filter { run in
@@ -327,17 +323,22 @@ final class LidSessions {
         queue.async { [weak self] in
             guard let self else { return }
             let agents = self.activity.scan(now: now)
-            let active = agents.runs.contains { $0.state == .running || $0.state == .waiting }
+            let software = RunningSoftware.read()
+            let live = AgentActivity(runs: agents.runs, openProviders: software.openAgents)
             let commands = self.automation.readCommands()
-            let automated = self.automation.scan(now: now, onAC: ac, lidClosed: lidClosed, agentsWorking: active)
+            let automated = self.automation.scan(now: now, onAC: ac, lidClosed: lidClosed,
+                                                  agentsWorking: live.isRunning, software: software)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.observeInFlight = false
+                if self.agentActivity.isRunning != live.isRunning {
+                    self.devices.setAgentLight(live.isRunning ? "active" : "finished")
+                }
+                self.agentActivity = live
                 self.agentSnapshot = agents
                 self.automationSnapshot = automated
                 self.observedAt = now
                 self.sampledAgentWorkWasObserved()
-                self.noteAgentChanges(agents)
                 for command in commands {
                     if command == "arm" { self.arm(self.preferredMode, interactive: false) }
                     if command == "disarm" { self.disarm(interactive: false) }
@@ -455,7 +456,7 @@ final class LidSessions {
         app?.syncHolds()
         let result = run("/usr/bin/pmset", ["sleepnow"])
         if result.status == 0 {
-            if !pendingSleepAccepted { record("Requested sleep. \(reason.rawValue).") }
+            if !pendingSleepAccepted { app?.log("Requested sleep. \(reason.rawValue).") }
             pendingSleepAccepted = true
         } else {
             devices.cancelSleepPreparation()
@@ -491,7 +492,7 @@ final class LidSessions {
         guard let (date, agent) = resets.min(by: { $0.0 < $1.0 }),
               power.scheduleWake(at: date, now: input.now) else { return nil }
         resetResumeID = agent.provider == "Codex" ? agent.sessionID : nil
-        return policy.sleepForReset(input)
+        return policy.sleepForReset()
     }
 
     private func didWake() {
@@ -524,37 +525,22 @@ final class LidSessions {
         }
     }
 
-    private func noteAgentChanges(_ snapshot: AgentSnapshot) {
-        let next = Dictionary(snapshot.runs.map { ($0.id, $0.state) }, uniquingKeysWith: { _, current in current })
-        if haveAgentBaseline {
-            for agent in snapshot.runs where agentStates[agent.id] != agent.state {
-                switch agent.state {
-                case .waiting:
-                    if defaults.bool(forKey: "agentNotifications") {
-                        app?.notify("\(agent.provider) needs you", "The session is waiting for your input.")
-                    }
-                case .finished, .failed:
-                    if defaults.bool(forKey: "agentNotifications"), agentStates[agent.id] != nil {
-                        let finished = agent.state == .finished
-                        app?.notify("\(agent.provider) \(finished ? "finished" : "stopped")",
-                                    finished ? "A tracked run finished." : "A tracked run reported an error.")
-                    }
-                default:
-                    break
-                }
-            }
+    private var autoArmPause: AutoArmPause? {
+        guard let app, !app.sleepDisabled, pendingSleep == nil, !app.resumePending, app.tripNote == nil else {
+            return nil
         }
-        haveAgentBaseline = true
-        if agentStates != next {
-            agentStates = next
-            let state: String
-            if snapshot.runs.contains(where: { $0.state == .waiting }) { state = "waiting" }
-            else if agentWork() == .active { state = "active" }
-            else if snapshot.runs.contains(where: { $0.state == .failed }) { state = "failed" }
-            else if agentWork() == .complete, !snapshot.runs.isEmpty { state = "finished" }
-            else { state = "unknown" }
-            devices.setAgentLight(state)
+        if let pause = decision.autoArmPause { return pause }
+        if !decision.closedHold {
+            return agentActivity.disabledReason(autoArm: defaults.bool(forKey: "armWhileAgents"),
+                                                showAgents: defaults.bool(forKey: "agentStatus"))
         }
+        guard policy.mode == nil else { return nil }
+        if app.heatProtection && app.tooHotReason() != nil { return .heat }
+        return app.permissionInstalled ? .systemDenied : .permission
+    }
+
+    private var visibleAgents: [AgentProviderStatus] {
+        defaults.bool(forKey: "agentStatus") ? agentActivity.providers : []
     }
 
     func panelSnapshot() -> LidAwakeSnapshot {
@@ -578,13 +564,8 @@ final class LidSessions {
         snapshot.cpuTemperature = app?.reading.cpu.map { Int($0.rounded()) }
         snapshot.batteryTemperature = app?.reading.battery.map { Int($0.rounded()) }
         snapshot.notice = app?.tripNote ?? statusNotice ?? automationSnapshot?.notices.first
-        if defaults.bool(forKey: "agentStatus") {
-            if let agentSnapshot {
-                snapshot.activity = PanelActivity(runs: agentSnapshot.runs, reliable: agentSnapshot.reliable)
-            } else {
-                snapshot.loadingAgents = true
-            }
-        }
+        snapshot.autoArmPause = autoArmPause
+        snapshot.agents = visibleAgents
         return snapshot
     }
 
@@ -597,26 +578,8 @@ final class LidSessions {
             }
             lines.append(battery)
         }
-        if defaults.bool(forKey: "agentStatus") {
-            let recent = (agentSnapshot?.runs ?? [])
-                .filter { $0.state == .running || $0.state == .waiting || $0.state == .unknown
-                    || Date().timeIntervalSince($0.updatedAt) < 3600 }
-                .sorted { $0.updatedAt > $1.updatedAt }
-            if recent.isEmpty { lines.append("No recent agent work") }
-            for (offset, run) in recent.prefix(12).enumerated() {
-                let label: String
-                switch run.state {
-                case .running: label = "Running"
-                case .waiting: label = "Waiting for you"
-                case .finished: label = "Done"
-                case .failed: label = "Failed"
-                case .rateLimited: label = "Usage limit"
-                case .unknown: label = "Status unavailable"
-                }
-                lines.append("\(run.provider) \(offset + 1) · \(label)")
-            }
-            if agentSnapshot?.reliable == false { lines.append("Some agent status is unavailable") }
-        }
+        if let pause = autoArmPause { lines.append("\(pause.title). \(pause.detail)") }
+        for provider in visibleAgents { lines.append("\(provider.name) · \(provider.label)") }
         if let date = upcomingSleep {
             lines.append("Sleep in \(max(0, Int(ceil(date.timeIntervalSinceNow)))) seconds")
         }
@@ -771,7 +734,7 @@ final class LidSessions {
 
     func powerChangedExternally() {
         defaults.removeObject(forKey: Self.ownedKey)
-        policy.disarm(automatic: automaticHolds())
+        policy.disarm(automatic: automaticHolds(), reason: .externalChange)
         optionHeldUntil = nil
         pendingSleep = nil
         pendingSleepAccepted = false

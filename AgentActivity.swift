@@ -25,6 +25,29 @@ struct AgentRun: Codable, Equatable {
     }
 }
 
+struct AgentProviderStatus: Equatable, Identifiable {
+    let name: String
+    let isRunning: Bool
+    var id: String { name }
+    var label: String { isRunning ? "Running" : "Not running" }
+}
+
+// One source for the panel, the command line, and automatic wake decisions.
+// A log file alone does not mean its application is still open.
+struct AgentActivity {
+    let providers: [AgentProviderStatus]
+    var isRunning: Bool { providers.contains(where: \.isRunning) }
+
+    init(runs: [AgentRun], openProviders: Set<String>) {
+        let running = Set(runs.lazy.filter { $0.state == .running }.map(\.provider))
+        providers = openProviders.map { AgentProviderStatus(name: $0, isRunning: running.contains($0)) }
+            .sorted {
+                if $0.isRunning != $1.isRunning { return $0.isRunning }
+                return $0.name < $1.name
+            }
+    }
+}
+
 struct AgentSnapshot {
     let runs: [AgentRun]
     let reliable: Bool
@@ -46,6 +69,7 @@ final class AgentActivityMonitor {
         var discardUntilNewline = false
         var gap = false
         var sawActivity = false
+        var startedMidFile = false
         var activeTurn: String?
         var quotaReset: (turn: String, time: Date)?
     }
@@ -220,6 +244,7 @@ final class AgentActivityMonitor {
             guard let owner = try owner(for: url, provider: provider, handle: handle) else { return false }
             cursor = Cursor(identity: identity, owner: owner, modified: modified)
             if size > bootstrapBytes {
+                cursor.startedMidFile = true
                 cursor.offset = size - bootstrapBytes
                 cursor.discardUntilNewline = true
             }
@@ -387,7 +412,13 @@ final class AgentActivityMonitor {
             }
             fallthrough
         case "item_completed", "sub_agent_activity", "subagent_activity", "agent_message":
-            guard activity.runs[id]?.state == .running else { return .ignored }
+            // On launch the tail of a large journal may omit task_started.
+            // Only turn-specific progress can establish a missing start, and it
+            // must never reopen a known waiting, limited or completed turn.
+            let recoverStart = cursor.startedMidFile && event == "item_completed"
+                && explicitTurn != nil && activity.runs[id] == nil
+            guard recoverStart || activity.runs[id]?.state == .running else { return .ignored }
+            if cursor.activeTurn == nil { cursor.activeTurn = explicitTurn }
             set(id, provider: .codex, state: .running, date: date)
             terminal = false
         default:
