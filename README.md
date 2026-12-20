@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/icon-1024.png" width="160" alt="LidAwake icon">
+  <img src="assets/icon-1024.png" width="112" alt="LidAwake icon">
 </p>
 
 <h1 align="center">LidAwake for macOS</h1>
@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  An open-source clamshell utility with automatic heat protection for Claude Code, Codex, builds, and remote work.
+  Keep builds, downloads, and SSH sessions running. Let LidAwake start automatically when Codex or Claude Code gets to work.
 </p>
 
 <p align="center">
@@ -21,46 +21,74 @@
 </p>
 
 <p align="center">
-  <img src="assets/menu.png" width="352" alt="LidAwake panel showing session mode, agent status, and battery power">
+  <img src="assets/menu.png" width="800" alt="The idle panel shows Sleep allowed and a play button. The active panel shows Staying awake with Codex running and Claude Code idle.">
 </p>
-
----
-
-LidAwake is a macOS menu bar app that lets you close your MacBook and keep local tasks running. Start a session from the menu bar before closing the lid to keep an AI coding session, terminal command, download, render, or SSH session going. End the session to restore normal sleep.
-
-LidAwake monitors your Mac’s temperature and pauses when it gets too hot, even if the lid is already shut. After the Mac wakes and stays cool, LidAwake can turn itself back on.
-
-## Menu bar icon
 
 <p align="center">
-  <img src="assets/states.png" width="620" alt="Three icon states: a laptop with a sun means stays awake, with a moon means sleeps normally, with a flame means paused for heat">
+  <sub>Liquid Glass on macOS 26 with sample activity. <a href="#build-from-source">Build from source</a> for the interface and auto-arm fixes shown here.</sub>
 </p>
 
-- **Click** the icon to open the panel. Click it again or press Escape to close it without ending your session.
-- **Tools** opens the sleep timer, open-lid controls, cleaning lock, and system details.
-- **Settings** contains heat protection, battery limits, and the other modules. Right-click the icon for quick session actions and Quit.
+## Menu bar controls
 
-On macOS 26 and later, the panel and Settings use Liquid Glass. The panel opens with a short spring animation, or a fade if Reduce Motion is on. [Build from source](#build-from-source) for the latest interface and auto-arm fixes.
+Click the laptop icon to open LidAwake. Click it again or press <kbd>Esc</kbd> to close the panel without ending your session. Right-click the icon for quick actions and **Quit LidAwake**.
+
+<p align="center">
+  <img src="assets/states.png" width="800" alt="A moon means sleep is allowed, a sun means the Mac is staying awake, and a flame means LidAwake paused for heat.">
+</p>
+
+- **Start a session** by choosing a mode and clicking the blue play button. Click **End session** to allow sleep again.
+- **Tools** (sliders) opens the sleep timer, open-lid controls, cleaning lock, and system details.
+- **Settings** (gear) lets you choose when to stay awake and set battery and heat limits.
+
+Heat protection pauses a session if the Mac gets too hot, even with the lid closed. After the Mac wakes and stays cool, LidAwake can resume the session.
+
+<details>
+<summary>See the Tools panel</summary>
+
+<p align="center">
+  <img src="assets/tools.png" width="800" alt="The sliders button opens Tools, with Sleep timer, Keep awake with lid open, Cleaning lock, and System details.">
+</p>
+
+</details>
+
+On macOS 26 and later, the panel and Settings use Liquid Glass. The panel opens with a short spring animation. With Reduce Motion enabled, it fades in instead.
 
 ## Automatic arming
 
-Enable **Settings → Agents → Arm automatically during agent work**. The panel shows one row per open coding client, marked **Running** or **Not running**. When no clients are open, the rows disappear. You can hide the rows without turning off automatic arming.
+Open **Settings → Agents** and turn on **Arm automatically during agent work**. LidAwake keeps your Mac awake while Codex or Claude Code is working. When the last agent stops, it lets your Mac sleep unless another rule or manual session is still active.
 
-Only active work triggers auto-arm. Waiting for input, usage limits, and older sessions with incomplete records do not keep it on. When the last agent stops working, LidAwake releases the automatic hold. Other active rules and manually started sessions still apply.
+The panel shows **Running** or **Not running** for each open agent. Each row disappears when you close that agent. You can turn off **Show open agents in the menu bar panel** and leave automatic arming on.
 
-At 15% battery or less, **Auto-arm paused** explains the cutoff in the panel. Plugging in or returning above 15% restores auto-arm if work is still running. Ending a session manually, reaching a battery budget, or finishing a sleep timer keeps the current trigger off until it ends or you start a new session.
+<details>
+<summary>See both switches in Settings → Agents</summary>
+
+<p align="center">
+  <img src="assets/agents-settings.png" width="740" alt="Agents settings with Show open agents in the menu bar panel and Arm automatically during agent work both enabled.">
+</p>
+
+</details>
+
+### Why is auto-arm paused?
+
+When your Mac is unplugged, auto-arm pauses at **15% battery or less**. If an agent is still working, auto-arm resumes when you plug in or the charge rises above 15%.
+
+Here, Codex is running at 14% in both panels. Connecting the charger changes **Auto-arm paused** to **Staying awake**.
+
+<p align="center">
+  <img src="assets/auto-arm.png" width="800" alt="At 14% on battery, LidAwake says Auto-arm paused and asks you to plug in. At 14% on the charger, it says Staying awake.">
+</p>
+
+Waiting for input, hitting a usage limit, or leaving an old session incomplete won’t keep auto-arm on. If you end a session manually, reach a battery budget, or finish a sleep timer, LidAwake waits for the current trigger to end before arming again. You can still start a session manually.
 
 ## Sleep after Claude Code and Codex finish
 
-The panel and controls below are available in the Apple Silicon beta. [LidAwake 2.0 beta](https://github.com/sombolian/lidawake-mac/releases/tag/v2.0.0-beta.2)
-
-Open LidAwake, select **Until agents finish**, click **Start session**, and close your MacBook. LidAwake reads the local activity files already written by Claude Code and Codex. It tracks overlapping chats, subagents, and background work when their completion is observable. No hooks or changes to your agent settings are needed.
+For a one-off session, select **Until agents finish**, click the blue play button, and close your MacBook. LidAwake reads the local activity files already written by Claude Code and Codex. It tracks overlapping chats, subagents, and background work when their completion is observable. No hooks or changes to your agent settings are needed.
 
 After the last tracked job finishes, LidAwake waits 60 seconds before requesting sleep. New activity cancels the countdown. This manually selected mode keeps the Mac awake when a tracked job has no completion signal. Set your preferred mode under **Settings → General**.
 
 ## More ways to keep awake and sleep
 
-- Hold <kbd>Option</kbd> when you close the lid to arm a one-close session. Use the normal menu bar switch once to complete the initial sleep permission setup.
+- Hold <kbd>Option</kbd> when you close the lid to arm a one-close session. Start a session from the panel once to complete the initial sleep permission setup.
 - Use **Tools** for a sleep timer or to keep the Mac awake with the lid open. Choose **Until idle** or **Until jobs finish** from the session mode picker.
 - Configure a battery budget, AC-only arming, remote login holds, or a rule for an app, Wi-Fi network, time window, or mounted drive in **Settings**.
 - Configure close sounds, muting, cleaning lock, Bluetooth before sleep, drive ejection, and lid Shortcuts under **Power**, **Devices**, and **Automation**. Some controls request macOS permissions the first time you use them.
@@ -115,6 +143,8 @@ Under **Settings → Automation**, import a JSON rule, preview it, and enable it
 
 ## Install
 
+The installer uses the [latest release](https://github.com/sombolian/lidawake-mac/releases/latest). The [Apple Silicon 2.0 beta](https://github.com/sombolian/lidawake-mac/releases/tag/v2.0.0-beta.2) includes **Until agents finish**. For the latest changes shown in the screenshots, [build from source](#build-from-source).
+
 ### One line (recommended)
 
 Paste this into Terminal. It downloads the latest release into `/Applications` and opens it:
@@ -149,7 +179,7 @@ cd lidawake-mac
 
 ## First run: the one-time password
 
-Changing lid-close sleep (`pmset disablesleep`) needs admin rights. The first time you flip the switch, LidAwake explains this and shows the normal macOS password prompt **once**. It then installs this single rule at `/etc/sudoers.d/lidawake`:
+Changing lid-close sleep (`pmset disablesleep`) needs admin rights. The first time you start a session, LidAwake explains this and shows the normal macOS password prompt **once**. It then installs this single rule at `/etc/sudoers.d/lidawake`:
 
 ```
 <you> ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1
@@ -157,7 +187,7 @@ Changing lid-close sleep (`pmset disablesleep`) needs admin rights. The first ti
 
 That allows exactly those two commands without a password, and nothing else. It's what lets the toggle feel instant and lets the heat cutoff act while you're away. The rule is checked with `visudo` before it's installed.
 
-LidAwake also adds itself to **Open at Login** on first launch, because the heat cutoff only protects you while the app is running. You can turn that off in the right-click menu.
+LidAwake also adds itself to **Open at Login** on first launch, because the heat cutoff only protects you while the app is running. You can turn that off in **Settings → General**.
 
 ## How the heat check works
 
@@ -201,7 +231,7 @@ rm -rf /Applications/LidAwake.app
 
 ## How it's built
 
-LidAwake is plain Swift and AppKit, compiled with `swiftc` by `build.sh`. There is no Xcode project and no third-party dependency.
+LidAwake uses Swift, SwiftUI, and AppKit. The build script compiles the app with `swiftc`. There is no Xcode project and no third-party dependency.
 
 - **`LidAwake.swift`** is the menu bar app, the thermal checks and the `pmset` handling.
 - **`AwakePolicy.swift`** decides whether a session should stay awake, from agent and job activity, power state, timers and manual controls.
