@@ -14,7 +14,6 @@
 
 <p align="center">
   <a href="https://github.com/sombolian/lidawake-mac/releases/latest"><img alt="Download" src="https://img.shields.io/github/v/release/sombolian/lidawake-mac?label=download&color=f08a4b"></a>
-  <a href="https://github.com/sombolian/lidawake-mac/releases/tag/v2.0.1-beta.1"><img alt="Download LidAwake 2.0 beta" src="https://img.shields.io/badge/preview-2.0_beta-5140C8"></a>
   <img alt="macOS 14+" src="https://img.shields.io/badge/macOS-14%2B-3d3f9e">
   <img alt="Apple Silicon" src="https://img.shields.io/badge/Apple%20Silicon-native-1a1c45">
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-lightgrey"></a>
@@ -145,7 +144,7 @@ Under **Settings → Automation**, import a JSON rule, preview it, and enable it
 
 ## Install
 
-The installer uses the [latest release](https://github.com/sombolian/lidawake-mac/releases/latest). The [Apple Silicon 2.0 beta](https://github.com/sombolian/lidawake-mac/releases/tag/v2.0.1-beta.1) includes **Until agents finish** and everything shown in the screenshots. You can also [build from source](#build-from-source).
+The installer uses the [latest release](https://github.com/sombolian/lidawake-mac/releases/latest). It includes everything shown in the screenshots. You can also [build from source](#build-from-source).
 
 ### One line (recommended)
 
@@ -262,6 +261,7 @@ Yes. LidAwake can keep the MacBook awake with the lid closed and no external dis
 
 ## Good to know
 
+- On macOS 27.2 LidAwake may not see inbound SSH and Screen Sharing connections. The holds for them and **Until idle** may then not work as described.
 - Temperature sensors are read on **Apple Silicon**. On Intel Macs the toggle works, but the cutoff falls back to macOS's thermal state only.
 - A closed laptop sheds heat less well than an open one. Keep it on a hard surface where you can, and don't rely on any app as your only protection in a sealed bag.
 - Quitting LidAwake releases its idle assertion and restores lid sleep when LidAwake owns the active session. Before uninstalling, turn off any optional startup preferences you enabled.
