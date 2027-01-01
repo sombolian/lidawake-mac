@@ -208,6 +208,47 @@ struct AutomationTests {
         expect(tracked?.contains { $0["pid"] as? Int32 == download.processIdentifier } == true,
                "a real ongoing curl transfer is detected without registration")
 
+        // Nobody asks, so no helper program is started. What is not known must never pass for finished.
+        for key in ["connectedSSH", "connectedScreenSharing", "customAutomationEnabled", "armWiFiSSID", "armDriveUUID"] { defaults.removeObject(forKey: key) }
+        defaults.removeObject(forKey: "automationDownloadJobs")
+        let quiet = AutomationMonitor(defaults: defaults, inbox: inbox), nothing = AutomationNeeds(connections: false, backup: false)
+        var ssh = AutomationSignals()
+        ssh.connections = [.ssh]
+        expect(quiet.evaluate(now: Date(), onAC: true, lidClosed: true, agentsWorking: false, signals: ssh).connectionsActive,
+               "a connection is seen while somebody asks")
+        let unasked = quiet.scan(now: Date(), onAC: true, lidClosed: true, agentsWorking: false, needs: nothing)
+        expect(!unasked.connectionsKnown && !unasked.connectionsActive && !unasked.jobsKnown && !unasked.jobsActive && unasked.notices.isEmpty,
+               "without a question there is no answer, and no complaint about it")
+        var none = AutomationSignals()
+        none.connections = []
+        expect(!quiet.evaluate(now: Date(), onAC: true, lidClosed: true, agentsWorking: false, signals: none).connectionsActive,
+               "an old connection doesn't count once somebody asks again")
+        let asked = quiet.scan(now: Date(), onAC: true, lidClosed: true, agentsWorking: false)
+        // Whatever macOS lets its own programs tell on this Mac.
+        let hasTable = AutomationProbe.run("/usr/sbin/netstat", ["-an", "-p", "tcp"])
+            .flatMap { AutomationProbe.connections(in: String(decoding: $0, as: UTF8.self)) } != nil
+        expect(asked.connectionsKnown == hasTable && asked.jobsKnown, "both are asked for as soon as a session needs them")
+        defaults.set(true, forKey: "connectedSSH")
+        expect(quiet.scan(now: Date(), onAC: true, lidClosed: true, agentsWorking: false, needs: nothing).connectionsKnown == hasTable,
+               "a setting that needs connections always gets them")
+        defaults.removeObject(forKey: "connectedSSH")
+
+        // Remembering processes gives the same answer as asking for all of them.
+        let table = RunningSoftware.ProcessTable()
+        for _ in 0..<3 {
+            let kept = RunningSoftware.read(table), fresh = RunningSoftware.read()
+            expect(kept.openAgents == fresh.openAgents && kept.apps == fresh.apps && !kept.apps.isEmpty, "the same apps and agents are open")
+        }
+        let late = Process()
+        late.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+        late.arguments = download.arguments
+        try late.run()
+        _ = quiet.scan(now: Date(), onAC: true, lidClosed: true, agentsWorking: false, software: .read(table), needs: nothing)
+        expect(quiet.scan(now: Date(), onAC: true, lidClosed: true, agentsWorking: false, software: .read(table), needs: nothing).jobsActive,
+               "a download that starts later is active work at once")
+        late.terminate()
+        late.waitUntilExit()
+
         print("Automation tests passed")
     }
 }

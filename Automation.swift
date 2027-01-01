@@ -59,6 +59,12 @@ struct AutomationSchedule {
     }
 }
 
+/// Answers that cost a helper program each. Nobody starts one for an answer that changes nothing.
+struct AutomationNeeds {
+    var connections = true
+    var backup = true
+}
+
 enum RemoteService: String, CaseIterable {
     case ssh, screenSharing
 
@@ -372,15 +378,65 @@ struct RunningSoftware {
         return String(decoding: buffer.prefix(max(0, Int(length))), as: UTF8.self)
     }
 
-    static func read() -> Self {
-        var result = Self(apps: Set(NSWorkspace.shared.runningApplications.compactMap {
-            $0.isTerminated ? nil : $0.bundleIdentifier
-        }))
-        result.downloads = result.scanProcesses()
+    static func read(_ table: ProcessTable = ProcessTable()) -> Self {
+        var result = Self(apps: table.apps())
+        result.downloads = result.scanProcesses(table)
         return result
     }
 
-    private mutating func scanProcesses() -> Set<JobProcess>? {
+    /// What is known of each process. A name only changes when a young process turns into
+    /// another program, so older ones are asked again now and then, and not each time.
+    final class ProcessTable {
+        fileprivate struct Entry {
+            let process: (identity: JobProcess, name: String, running: Bool)?
+            let path: String
+            let readAt: TimeInterval
+        }
+
+        fileprivate var entries: [pid_t: Entry] = [:]
+        private let lock = NSLock()
+        private var known: (apps: Set<String>, at: TimeInterval)?
+        private var observation: NSKeyValueObservation?
+
+        /// Apps come and go seldom, and macOS says when.
+        fileprivate func apps() -> Set<String> {
+            let now = ProcessInfo.processInfo.systemUptime
+            if observation == nil {
+                observation = NSWorkspace.shared.observe(\.runningApplications) { [weak self] _, _ in
+                    guard let self else { return }
+                    self.lock.withLock { self.known = nil }
+                }
+            }
+            if let known = lock.withLock({ known }), now - known.at < Self.interval { return known.apps }
+            // Before the question: a change during it makes the answer old at once.
+            lock.withLock { known = ([], now) }
+            let apps = Set(NSWorkspace.shared.runningApplications.compactMap { $0.isTerminated ? nil : $0.bundleIdentifier })
+            lock.withLock { if known != nil { known = (apps, now) } }
+            return apps
+        }
+
+        private static let young: TimeInterval = 20, interval: TimeInterval = 30
+        /// Something follows from these, so they are always looked at.
+        private static let counted: Set<String> = ["codex", "claude", "claude-code", "curl", "wget", "wget2"]
+
+        fileprivate func entry(_ pid: pid_t, now: TimeInterval) -> Entry {
+            if let known = entries[pid], let process = known.process, process.running, !Self.counted.contains(process.name),
+               known.readAt - Self.uptime(of: process.identity, now: now) > Self.young, now - known.readAt < Self.interval { return known }
+            let process = JobProcess.read(pid)
+            // Only this one name needs the path as well.
+            let entry = Entry(process: process, path: process?.name == "codex" ? RunningSoftware.executable(pid) : "", readAt: now)
+            entries[pid] = entry
+            return entry
+        }
+
+        private static func uptime(of identity: JobProcess, now: TimeInterval) -> TimeInterval {
+            now - Date().timeIntervalSince(identity.startTime)
+        }
+
+        fileprivate func keep(_ pids: Set<pid_t>) { entries = entries.filter { pids.contains($0.key) } }
+    }
+
+    private mutating func scanProcesses(_ table: ProcessTable) -> Set<JobProcess>? {
         let size = proc_listpids(UInt32(PROC_UID_ONLY), geteuid(), nil, 0)
         guard size > 0 else { return nil }
         let stride = MemoryLayout<pid_t>.stride
@@ -392,11 +448,14 @@ struct RunningSoftware {
         guard count > 0, Int(count) < capacity * stride else { return nil }
         let names = Set(["curl", "wget", "wget2"])
         var found = Set<JobProcess>()
-        for pid in pids.prefix(Int(count) / stride) where pid > 0 {
-            guard let process = JobProcess.read(pid), process.running else { continue }
-            observe(name: process.name, path: Self.executable(pid))
+        let now = ProcessInfo.processInfo.systemUptime, current = pids.prefix(Int(count) / stride).filter { $0 > 0 }
+        for pid in current {
+            let entry = table.entry(pid, now: now)
+            guard let process = entry.process, process.running else { continue }
+            observe(name: process.name, path: entry.path)
             if names.contains(process.name) { found.insert(process.identity) }
         }
+        table.keep(Set(current))
         return found
     }
 }
@@ -433,9 +492,12 @@ final class AutomationMonitor {
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
+    /// - needs: what the current session asks for. What the settings ask for is added here.
     func scan(now: Date, onAC: Bool, lidClosed: Bool, agentsWorking: Bool,
-              software: RunningSoftware = .read()) -> AutomationSnapshot {
+              software: RunningSoftware = .read(), needs: AutomationNeeds = AutomationNeeds()) -> AutomationSnapshot {
         let rule = importedRule
+        let needsConnections = needs.connections || defaults.bool(forKey: "connectedSSH")
+            || defaults.bool(forKey: "connectedScreenSharing") || rule?.needsConnection == true
         var signals = AutomationSignals()
         signals.apps = software.apps
         if defaults.string(forKey: "armWiFiSSID")?.isEmpty == false || rule?.needsWiFi == true {
@@ -444,10 +506,16 @@ final class AutomationMonitor {
         if defaults.string(forKey: "armDriveUUID")?.isEmpty == false || rule?.needsVolume == true {
             signals.volumes = Set(Self.mountedVolumes().map(\.uuid))
         }
-        signals.connections = AutomationProbe.run("/usr/sbin/netstat", ["-an", "-p", "tcp"])
-            .flatMap { String(data: $0, encoding: .utf8) }
-            .flatMap(AutomationProbe.connections)
-        (signals.jobsActive, signals.jobsKnown) = observeJobs(discovered: software.downloads)
+        if needsConnections {
+            signals.connections = AutomationProbe.run("/usr/sbin/netstat", ["-an", "-p", "tcp"])
+                .flatMap { String(data: $0, encoding: .utf8) }
+                .flatMap(AutomationProbe.connections)
+        } else {
+            // Whatever was connected when somebody last asked is no evidence later.
+            (connected, disconnectedSince) = ([], [:])
+        }
+        (signals.jobsActive, signals.jobsKnown) = observeJobs(discovered: software.downloads,
+                                                              asksForBackup: needs.backup || rule?.needsJobs == true)
         return evaluate(now: now, onAC: onAC, lidClosed: lidClosed, agentsWorking: agentsWorking, signals: signals)
     }
 
@@ -548,10 +616,12 @@ final class AutomationMonitor {
         return connected.union(disconnectedSince.keys)
     }
 
-    private func observeJobs(discovered: Set<JobProcess>?) -> (active: Bool, known: Bool) {
+    /// Without asking for a backup, quiet jobs are unknown and never complete.
+    private func observeJobs(discovered: Set<JobProcess>?, asksForBackup: Bool) -> (active: Bool, known: Bool) {
         let beforeRegistration = registeredJobs
         let beforeDownload = downloadJobs
-        let backup = AutomationProbe.run("/usr/bin/tmutil", ["status", "-X"]).flatMap(AutomationProbe.timeMachineRunning)
+        let backup = asksForBackup
+            ? AutomationProbe.run("/usr/bin/tmutil", ["status", "-X"]).flatMap(AutomationProbe.timeMachineRunning) : nil
         downloadJobs.formUnion(discovered ?? [])
         let processes = registeredJobs.union(downloadJobs)
         var known = backup != nil && discovered != nil
@@ -602,6 +672,11 @@ extension CustomAutomationRule {
     fileprivate var needsVolume: Bool {
         if case .drive = trigger { return true }
         return false
+    }
+
+    fileprivate var needsJobs: Bool {
+        if case .jobsActive = trigger { return true }
+        return action == .holdUntilJobsFinish
     }
 
     fileprivate var needsConnection: Bool {

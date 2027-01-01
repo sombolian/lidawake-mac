@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="https://github.com/sombolian/lidawake-mac/releases/latest"><img alt="Download" src="https://img.shields.io/github/v/release/sombolian/lidawake-mac?label=download&color=f08a4b"></a>
-  <a href="https://github.com/sombolian/lidawake-mac/releases/tag/v2.0.0-beta.2"><img alt="Download LidAwake 2.0 beta" src="https://img.shields.io/badge/preview-2.0_beta-5140C8"></a>
+  <a href="https://github.com/sombolian/lidawake-mac/releases/tag/v2.0.1-beta.1"><img alt="Download LidAwake 2.0 beta" src="https://img.shields.io/badge/preview-2.0_beta-5140C8"></a>
   <img alt="macOS 14+" src="https://img.shields.io/badge/macOS-14%2B-3d3f9e">
   <img alt="Apple Silicon" src="https://img.shields.io/badge/Apple%20Silicon-native-1a1c45">
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-lightgrey"></a>
@@ -139,11 +139,13 @@ Under **Settings → Automation**, import a JSON rule, preview it, and enable it
 
 **Notifications and a log.** You're notified when LidAwake pauses and when it comes back on. Each event is also written to `~/Library/Logs/LidAwake.log`.
 
+**Light.** macOS reports when the lid, apps and agent files change, so LidAwake doesn’t search for them again and again. On a Mac with 23,500 agent files it uses about 0.4% of one processor core.
+
 **Local.** The app runs in the menu bar with no analytics or external dependencies. Agent monitoring uses local files.
 
 ## Install
 
-The installer uses the [latest release](https://github.com/sombolian/lidawake-mac/releases/latest). The [Apple Silicon 2.0 beta](https://github.com/sombolian/lidawake-mac/releases/tag/v2.0.0-beta.2) includes **Until agents finish**. For the latest changes shown in the screenshots, [build from source](#build-from-source).
+The installer uses the [latest release](https://github.com/sombolian/lidawake-mac/releases/latest). The [Apple Silicon 2.0 beta](https://github.com/sombolian/lidawake-mac/releases/tag/v2.0.1-beta.1) includes **Until agents finish** and everything shown in the screenshots. You can also [build from source](#build-from-source).
 
 ### One line (recommended)
 
@@ -236,6 +238,7 @@ LidAwake uses Swift, SwiftUI, and AppKit. The build script compiles the app with
 - **`LidAwake.swift`** is the menu bar app, the thermal checks and the `pmset` handling.
 - **`AwakePolicy.swift`** decides whether a session should stay awake, from agent and job activity, power state, timers and manual controls.
 - **`AgentActivity.swift`** reads the local Claude Code and Codex activity files.
+- **`JournalIndex.swift`** knows which of those files there are and when they change.
 - **`LidSessions.swift`**, **`PowerModules.swift`**, **`DeviceModules.swift`**, **`Automation.swift`** and **`ModuleSettings.swift`** hold the session modes, the power and device options and the JSON rules.
 - **`LidAwakePanel.swift`** and **`PanelState.swift`** define the menu bar panel and its state. **`GlassPanel.swift`** handles opening and closing, and **`GlassStyle.swift`** provides shared controls.
 - **`VirtualDisplay.m`** is the small Objective-C piece behind Agent Screen.

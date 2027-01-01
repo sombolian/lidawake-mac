@@ -6,12 +6,14 @@ trap 'rm -rf -- "$test_dir"' EXIT
 target="$(uname -m)-apple-macos14.0"
 
 for module in AwakePolicy AgentActivity Automation DeviceModules PowerModules; do
+    sources=("$module.swift")
+    if [[ "$module" == AgentActivity ]]; then sources+=(JournalIndex.swift); fi
     swiftc -target "$target" -warnings-as-errors -parse-as-library \
-        "$module.swift" "tests/${module}Tests.swift" -o "$test_dir/$module"
+        "${sources[@]}" "tests/${module}Tests.swift" -o "$test_dir/$module"
     "$test_dir/$module"
 done
 swiftc -target "$target" -warnings-as-errors -parse-as-library \
-    AwakePolicy.swift AgentActivity.swift PanelState.swift tests/PanelStateTests.swift -o "$test_dir/PanelState"
+    AwakePolicy.swift AgentActivity.swift JournalIndex.swift PanelState.swift tests/PanelStateTests.swift -o "$test_dir/PanelState"
 "$test_dir/PanelState"
 swiftc -target "$target" -warnings-as-errors -parse-as-library \
     GlassPanel.swift GlassStyle.swift tests/GlassPanelTests.swift -o "$test_dir/GlassPanel"

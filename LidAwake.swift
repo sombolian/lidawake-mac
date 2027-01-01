@@ -118,19 +118,32 @@ enum Sensors {
         return c
     }()
 
+    /// The sensors that count, out of several dozen. Looked up again now and then, and when none answers.
+    private static var known: (sensors: [(sensor: AnyObject, isCPU: Bool)], at: TimeInterval)?
+
+    private static func sensors() -> [(sensor: AnyObject, isCPU: Bool)] {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let known, now - known.at < 300 { return known.sensors }
+        guard let client, let copySvc, let copyProp, let services = copySvc(client)?.takeRetainedValue() as? [AnyObject] else { return [] }
+        let found = services.compactMap { service -> (sensor: AnyObject, isCPU: Bool)? in
+            guard let name = copyProp(service, "Product" as CFString)?.takeRetainedValue() as? String else { return nil }
+            return name.contains("tdie") ? (service, true) : name.contains("battery") ? (service, false) : nil
+        }
+        known = (found, now)
+        return found
+    }
+
     /// Hottest CPU/SoC die sensor and hottest battery sensor, in °C.
     static func read() -> (cpu: Double?, battery: Double?) {
-        guard let client, let copySvc, let copyProp, let copyEvt, let getFloat,
-              let services = copySvc(client)?.takeRetainedValue() as? [AnyObject] else { return (nil, nil) }
+        guard let copyEvt, let getFloat else { return (nil, nil) }
         var cpu: Double?, battery: Double?
-        for s in services {
-            guard let name = copyProp(s, "Product" as CFString)?.takeRetainedValue() as? String,
-                  let event = copyEvt(s, 15 /* temperature */, 0, 0)?.takeRetainedValue() else { continue }
+        for (sensor, isCPU) in sensors() {
+            guard let event = copyEvt(sensor, 15 /* temperature */, 0, 0)?.takeRetainedValue() else { continue }
             let t = getFloat(event, 15 << 16)
             guard t > 0, t < 150 else { continue } // drop bogus readings
-            if name.contains("tdie") { cpu = max(cpu ?? t, t) }
-            else if name.contains("battery") { battery = max(battery ?? t, t) }
+            if isCPU { cpu = max(cpu ?? t, t) } else { battery = max(battery ?? t, t) }
         }
+        if cpu == nil { known = nil }
         return (cpu, battery)
     }
 }
@@ -150,6 +163,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var idleHold: IOPMAssertionID?    // like `caffeinate -i`: no idle sleep while on
     var screenHold: IOPMAssertionID?  // like `caffeinate -d`: screen stays on while on
     var reading: (cpu: Double?, battery: Double?) = (nil, nil)
+    private var readAt = -TimeInterval.infinity
+    private var shownIcon: (badge: String, tip: String)?
     let defaults = UserDefaults.standard
     lazy var sessions = LidSessions(app: self)
     lazy var moduleSettings = ModuleSettings(app: self)
@@ -187,7 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         sleepDisabled = readSleepDisabled()
         tick()
-        Timer.scheduledTimer(withTimeInterval: checkEvery, repeats: true) { [weak self] _ in self?.tick() }
+        Timer.scheduledTimer(withTimeInterval: checkEvery, repeats: true) { [weak self] _ in self?.tick() }.tolerance = 0.5
 
         sessionControlStarted = true
         sessions.start()
@@ -210,7 +225,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Heat loop
 
-    func tick() {
+    /// Temperatures no older than `age` seconds.
+    private func readSensors(age: TimeInterval = 0) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - readAt >= age else { return }
+        readAt = now
         reading = Sensors.read()
         #if TESTHOOKS // build with -D TESTHOOKS: CPU °C is read from $LIDAWAKE_FAKE_CPU (a file) to test cutoff/resume
         if let f = ProcessInfo.processInfo.environment["LIDAWAKE_FAKE_CPU"],
@@ -218,7 +237,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             reading.cpu = t
         }
         #endif
-        if let actual = readSleepDisabledState() {
+    }
+
+    /// As `tooHotReason`, for a decision that is made right now.
+    func tooHotNow() -> String? {
+        readSensors(age: checkEvery - 1)
+        return tooHotReason()
+    }
+
+    /// Without heat protection the temperatures are only for the panel. While nothing is on
+    /// there is nothing to cut off, and whoever switches it on asks for new ones.
+    private var sensorInterval: TimeInterval {
+        if panel.isShown || resumePending { return 0 }
+        guard heatProtection else { return .infinity }
+        return sleepDisabled ? 0 : 30
+    }
+
+    /// Asks macOS directly. A change is confirmed with `pmset`, as it always was, before anything follows from it.
+    private func currentSleepDisabled() -> Bool? {
+        if let quick = LidHardware.sleepDisabled(), quick == sleepDisabled { return quick }
+        return readSleepDisabledState()
+    }
+
+    func tick() {
+        readSensors(age: sensorInterval)
+        if let actual = currentSleepDisabled() {
             let wasDisabled = sleepDisabled
             sleepDisabled = actual
             if sessionControlStarted && wasDisabled && !actual { sessions.powerChangedExternally() }
@@ -424,8 +467,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             (badge, tip) = ("moon.zzz.fill", "LidAwake is off. Your Mac sleeps when the lid is closed.")
         }
-        item.button?.image = laptopIcon(badge: badge, description: tip)
-        item.button?.toolTip = tip
+        if shownIcon?.badge != badge || shownIcon?.tip != tip {
+            shownIcon = (badge, tip)
+            item.button?.image = laptopIcon(badge: badge, description: tip)
+            item.button?.toolTip = tip
+        }
         if panel.isShown { panelModel.update(sessions.panelSnapshot()) }
     }
 
@@ -459,6 +505,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func showPanel() {
         guard let button = item.button else { return }
+        readSensors(age: checkEvery - 1)
         panelModel.update(sessions.panelSnapshot())
         let root = LidAwakePanel(model: panelModel) { [weak self] action in
             self?.performPanelAction(action)
@@ -469,7 +516,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func performPanelAction(_ action: PanelAction) {
         switch action {
         case .start(let mode):
-            if !permissionInstalled || (heatProtection && tooHotReason() != nil) { panel.close() }
+            if !permissionInstalled || (heatProtection && tooHotNow() != nil) { panel.close() }
             sessions.arm(mode, interactive: true)
         case .stop:
             sessions.disarm(interactive: true)

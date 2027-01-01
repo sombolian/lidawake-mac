@@ -34,10 +34,18 @@ enum LidHardware {
         return Double(idle) / 1_000_000_000
     }
 
+    /// The same value `pmset -g` prints, without starting it.
+    static func sleepDisabled() -> Bool? {
+        property(service: "IOPMrootDomain", key: "SleepDisabled") as? Bool
+    }
+
+    // Both are there from the start of the Mac to its end, so they are looked up once.
+    private static var entries: [String: io_service_t] = [:]
+
     private static func property(service: String, key: String) -> Any? {
-        let entry = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(service))
+        let entry = entries[service] ?? IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(service))
         guard entry != IO_OBJECT_NULL else { return nil }
-        defer { IOObjectRelease(entry) }
+        entries[service] = entry
         return IORegistryEntryCreateCFProperty(entry, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
     }
 }

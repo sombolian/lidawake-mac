@@ -63,6 +63,8 @@ struct AwakePolicy {
     private var wasClosed = false
     private var observedWork = false
     private var pendingCompletion: SleepReason?
+    /// It ends by itself, so it has to know what goes on.
+    var waitsForWork: Bool { mode != nil && mode != .indefinite || pendingCompletion != nil }
     private var blockedAutomatic: Set<String> = []
     private var blockReason: AutoArmPause = .manualStop
     private var previousBattery: Int?

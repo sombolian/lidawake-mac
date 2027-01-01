@@ -16,10 +16,11 @@ struct AwakePolicyTests {
         manualDisarmSuppressesCurrentTriggers()
         timerDoesNotBypassPowerState()
         closedLidKeepsDisplayAssertionUnlessLidLockIsEnabled()
+        knowsWhenItWaitsForWork()
         lowBatteryReleasesOnPowerRecovery()
         lowBatteryPauseIsTemporaryAndExplained()
         powerRecoveryRespectsDeliberateStops()
-        print("14 awake policy checks passed")
+        print("15 awake policy checks passed")
     }
 
     static func input(_ seconds: TimeInterval, closed: Bool = true, onAC: Bool = true,
@@ -194,5 +195,30 @@ struct AwakePolicyTests {
                      "Closing the lid must not drop the display assertion during an awake session")
         precondition(!AwakePolicy.allowsDisplayHold(closed: true, lockOnLidAction: true))
         precondition(AwakePolicy.allowsDisplayHold(closed: false, lockOnLidAction: true))
+    }
+
+    /// Only such sessions make LidAwake start helper programs, so none may be forgotten.
+    static func knowsWhenItWaitsForWork() {
+        var policy = AwakePolicy()
+        precondition(!policy.waitsForWork)
+        policy.arm(.indefinite, untilOpen: false)
+        precondition(!policy.waitsForWork)
+        for mode in [AwakeMode.agents, .jobs, .idle] {
+            policy.arm(mode, untilOpen: false)
+            precondition(policy.waitsForWork, "\(mode) ends by itself")
+        }
+        policy.disarm(automatic: [])
+        precondition(!policy.waitsForWork)
+        // Finished, but something else still keeps the Mac awake. It will look once more before it sleeps.
+        policy.arm(.agents, untilOpen: false)
+        func state(_ seconds: TimeInterval, _ work: WorkState, _ automatic: Set<String>) -> AwakeInputs {
+            AwakeInputs(now: start.addingTimeInterval(seconds), closed: true, onAC: true, battery: 80, agents: work, jobs: .complete,
+                        idleFor: 0, automatic: automatic)
+        }
+        _ = policy.update(state(0, .active, ["Connected to power"]))
+        _ = policy.update(state(1, .complete, ["Connected to power"]))
+        _ = policy.update(state(90, .complete, ["Connected to power"]))
+        precondition(policy.mode == nil && policy.waitsForWork)
+        precondition(policy.update(state(93, .complete, [])).sleepReason == .agentsFinished && !policy.waitsForWork)
     }
 }

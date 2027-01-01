@@ -61,7 +61,7 @@ final class AgentActivityMonitor {
     }
 
     private struct Cursor {
-        let identity: NSObject?
+        let identity: JournalIndex.Identity
         let owner: String
         var modified: Date
         var anchor: Int?
@@ -81,9 +81,12 @@ final class AgentActivityMonitor {
     }
 
     private let fileManager = FileManager.default
-    private let claudeProjects: URL
-    private let codexSessions: URL
+    private let claudeJournals: JournalIndex
+    private let codexJournals: JournalIndex
     private let checkpoint: URL?
+    private let checkpointInterval: TimeInterval
+    private var checkpointAt = Date.distantPast
+    private var lastSaveWorked = true
     private let isoDate: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
@@ -100,6 +103,12 @@ final class AgentActivityMonitor {
     private var cursors: [URL: Cursor] = [:]
     private var scanTime = Date.distantPast
     private var resumableCodexIDs = Set<String>()
+    // The last answer, for as long as neither a journal nor the time can change it.
+    private var answer: AgentSnapshot?
+    private var answerFrom = Date.distantPast
+    private var answerEnds = Date.distantPast
+    private var visible = Set<URL>()
+    private var hasChanged = true
 
     private let initialHistory: TimeInterval = 86_400
     private let terminalHistory: TimeInterval = 3_600
@@ -121,14 +130,17 @@ final class AgentActivityMonitor {
         self.init(
             claudeProjects: providerHome("CLAUDE_CONFIG_DIR", ".claude").appendingPathComponent("projects", isDirectory: true),
             codexSessions: providerHome("CODEX_HOME", ".codex").appendingPathComponent("sessions", isDirectory: true),
-            checkpoint: support.appendingPathComponent("agent-activity.json")
+            checkpoint: support.appendingPathComponent("agent-activity.json"),
+            watches: true, checkpointInterval: 30
         )
     }
 
-    init(claudeProjects: URL, codexSessions: URL, checkpoint: URL? = nil) {
-        self.claudeProjects = claudeProjects
-        self.codexSessions = codexSessions
+    /// - checkpointInterval: the journals can be read again, so losing the last seconds costs nothing.
+    init(claudeProjects: URL, codexSessions: URL, checkpoint: URL? = nil, watches: Bool = false, checkpointInterval: TimeInterval = 0) {
+        claudeJournals = JournalIndex(root: claudeProjects, watches: watches)
+        codexJournals = JournalIndex(root: codexSessions, watches: watches)
         self.checkpoint = checkpoint
+        self.checkpointInterval = checkpointInterval
         if let checkpoint {
             do {
                 let data = try Data(contentsOf: checkpoint)
@@ -145,8 +157,12 @@ final class AgentActivityMonitor {
     func scan(now: Date) -> AgentSnapshot {
         scanTime = now
         var seen = Set<URL>()
-        let claudeOK = scan(claudeProjects, provider: .claude, seen: &seen)
-        let codexOK = scan(codexSessions, provider: .codex, seen: &seen)
+        let claudeOK = scan(claudeJournals, provider: .claude, seen: &seen)
+        let codexOK = scan(codexJournals, provider: .codex, seen: &seen)
+        if let answer, !hasChanged, seen == visible, now < answerEnds, now >= answerFrom {
+            let savedOK = saveCheckpoint(now)
+            return AgentSnapshot(runs: answer.runs, reliable: claudeOK && codexOK && savedOK && !checkpointUnreadable)
+        }
         let visibleOwners = Set(seen.compactMap { cursors[$0]?.owner })
         let missingOwners = Set(cursors.values.map(\.owner)).subtracting(visibleOwners)
         markMissingOwners(missingOwners)
@@ -174,7 +190,7 @@ final class AgentActivityMonitor {
         activity.pendingInputs = activity.pendingInputs.filter { key, _ in
             activity.runs[key]?.state == .waiting
         }
-        let savedOK = saveCheckpoint()
+        let savedOK = saveCheckpoint(now)
         let displayed = runs.filter(keep).map { run in
             let stale = run.state == .running && now.timeIntervalSince(run.updatedAt) >= quietInterval
             return AgentRun(
@@ -182,52 +198,40 @@ final class AgentActivityMonitor {
                 sessionID: run.sessionID.flatMap { visibleOwners.contains($0) ? $0 : nil }
             )
         }
-        return AgentSnapshot(
+        let result = AgentSnapshot(
             runs: displayed.sorted { $0.updatedAt == $1.updatedAt ? $0.id < $1.id : $0.updatedAt > $1.updatedAt },
             reliable: claudeOK && codexOK && savedOK && !checkpointUnreadable
         )
+        (answer, visible, hasChanged, answerFrom) = (result, seen, false, now)
+        answerEnds = nextChange(runs, after: now)
+        return result
     }
 
-    private func scan(_ root: URL, provider: Provider, seen: inout Set<URL>) -> Bool {
-        let keys: Set<URLResourceKey> = [
-            .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey,
-            .fileSizeKey, .fileResourceIdentifierKey
-        ]
-        do {
-            guard try root.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { return false }
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            // Either provider can be absent on a Mac.
-            return true
-        } catch {
-            return false
-        }
-
-        var readable = true
-        guard let entries = fileManager.enumerator(
-            at: root, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles],
-            errorHandler: { _, _ in readable = false; return true }
-        ) else { return false }
-
-        for case let url as URL in entries where url.pathExtension == "jsonl" {
-            do {
-                let values = try url.resourceValues(forKeys: keys)
-                guard values.isRegularFile == true, values.isSymbolicLink != true,
-                      let size = values.fileSize, size >= 0,
-                      let modified = values.contentModificationDate else { continue }
-                guard scanTime.timeIntervalSince(modified) <= initialHistory else { continue }
-                seen.insert(url)
-                if try !read(url, provider: provider, size: UInt64(size), modified: modified,
-                             identity: values.fileResourceIdentifier as? NSObject) {
-                    readable = false
-                }
-            } catch {
-                readable = false
+    // When time alone changes the answer: work that went quiet, or ended long enough ago.
+    private func nextChange(_ runs: [AgentRun], after now: Date) -> Date {
+        var next = Date.distantFuture
+        for run in runs {
+            for age in [quietInterval, terminalHistory, initialHistory] {
+                let date = run.updatedAt.addingTimeInterval(age)
+                if date >= now, date < next { next = date }
             }
+        }
+        return next
+    }
+
+    private func scan(_ index: JournalIndex, provider: Provider, seen: inout Set<URL>) -> Bool {
+        guard let found = index.recent(initialHistory, now: scanTime) else { return false }
+        var readable = found.isReadable
+        for journal in found.journals {
+            seen.insert(journal.url)
+            do {
+                if try !read(journal.url, provider: provider, size: journal.size, modified: journal.modified, identity: journal.identity) { readable = false }
+            } catch { readable = false }
         }
         return readable
     }
 
-    private func read(_ url: URL, provider: Provider, size: UInt64, modified: Date, identity: NSObject?) throws -> Bool {
+    private func read(_ url: URL, provider: Provider, size: UInt64, modified: Date, identity: JournalIndex.Identity) throws -> Bool {
         let previous = cursors[url]
         if let previous, previous.identity == identity, previous.offset == size, previous.modified == modified {
             return !previous.gap && !previous.discardUntilNewline
@@ -299,6 +303,7 @@ final class AgentActivityMonitor {
         }
         cursor.anchor = try anchor(handle, offset: cursor.offset)
         cursors[url] = cursor
+        hasChanged = true
         return cursor.offset == size && !cursor.discardUntilNewline && !cursor.gap
     }
 
@@ -670,8 +675,19 @@ final class AgentActivityMonitor {
         !isTerminal(run.state) || scanTime.timeIntervalSince(run.updatedAt) <= initialHistory
     }
 
-    private func saveCheckpoint() -> Bool {
-        guard let checkpoint, saved != activity else { return true }
+    private func saveCheckpoint(_ now: Date) -> Bool {
+        let age = now.timeIntervalSince(checkpointAt)
+        guard checkpoint != nil, age < 0 || age >= checkpointInterval, saved != activity else { return lastSaveWorked }
+        checkpointAt = now
+        lastSaveWorked = writeCheckpoint()
+        return lastSaveWorked
+    }
+
+    /// Before quitting, whatever was written last.
+    func finish() { if checkpoint != nil, saved != activity { _ = writeCheckpoint() } }
+
+    private func writeCheckpoint() -> Bool {
+        guard let checkpoint else { return true }
         do {
             try fileManager.createDirectory(at: checkpoint.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(activity).write(to: checkpoint, options: .atomic)

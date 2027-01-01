@@ -8,6 +8,7 @@ final class LidSessions {
     private let activity = AgentActivityMonitor()
     private let automation: AutomationMonitor
     private let queue = DispatchQueue(label: "local.lidawake.observers", qos: .utility)
+    private let processes = RunningSoftware.ProcessTable()
     private let statusQueue = DispatchQueue(label: "local.lidawake.status")
     private let devices: DeviceModules
     private let power: PowerModules
@@ -120,12 +121,11 @@ final class LidSessions {
                                                       object: nil, queue: .main) { [weak self] _ in
             self?.didWake()
         })
-        let lid = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.sampleLid() }
         lidNotifications = LidHardwareObserver { [weak self] in self?.sampleLid() }
+        scheduleLidTimer()
         let observation = Timer(timeInterval: 3, repeats: true) { [weak self] _ in self?.observe() }
-        RunLoop.main.add(lid, forMode: .common)
+        observation.tolerance = 0.3
         RunLoop.main.add(observation, forMode: .common)
-        lidTimer = lid
         observerTimer = observation
         observe()
         refresh()
@@ -133,7 +133,7 @@ final class LidSessions {
 
     func arm(_ mode: AwakeMode, interactive: Bool, untilOpen: Bool = false) {
         guard let app else { return }
-        if app.heatProtection, let reason = app.tooHotReason() {
+        if app.heatProtection, let reason = app.tooHotNow() {
             if interactive { app.alert("Your Mac Is Too Hot", reason) }
             return
         }
@@ -158,6 +158,8 @@ final class LidSessions {
             return
         }
         refresh()
+        // The new session may need answers nobody has asked for so far.
+        observe()
     }
 
     func disarm(interactive: Bool) {
@@ -247,7 +249,7 @@ final class LidSessions {
             if pendingSleep != nil { devices.cancelSleepPreparation() }
             pendingSleep = nil
             pendingSleepAccepted = false
-            if !app.sleepDisabled, !app.resumePending, !app.heatProtection || app.tooHotReason() == nil {
+            if !app.sleepDisabled, !app.resumePending, !app.heatProtection || app.tooHotNow() == nil {
                 _ = applyClosedHold(true, interactive: false)
             }
         } else if pendingSleep == nil {
@@ -320,14 +322,16 @@ final class LidSessions {
         guard !observeInFlight else { return }
         observeInFlight = true
         let now = Date(), ac = powerSample.onAC, lidClosed = closed
+        let waits = policy.waitsForWork || pendingSleep != nil
+        let needs = AutomationNeeds(connections: waits, backup: waits)
         queue.async { [weak self] in
             guard let self else { return }
             let agents = self.activity.scan(now: now)
-            let software = RunningSoftware.read()
+            let software = RunningSoftware.read(self.processes)
             let live = AgentActivity(runs: agents.runs, openProviders: software.openAgents)
             let commands = self.automation.readCommands()
             let automated = self.automation.scan(now: now, onAC: ac, lidClosed: lidClosed,
-                                                  agentsWorking: live.isRunning, software: software)
+                                                  agentsWorking: live.isRunning, software: software, needs: needs)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.observeInFlight = false
@@ -346,6 +350,18 @@ final class LidSessions {
                 self.refresh()
             }
         }
+    }
+
+    /// macOS reports the lid by itself. Only the Option key has to be looked for, and only
+    /// while the lid is open. Otherwise this is for the case that a report gets lost.
+    private func scheduleLidTimer() {
+        let interval: TimeInterval = !closed && defaults.bool(forKey: "optionClose") || lidNotifications == nil ? 0.25 : 1
+        guard lidTimer?.timeInterval != interval else { return }
+        lidTimer?.invalidate()
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in self?.sampleLid() }
+        timer.tolerance = interval / 5
+        RunLoop.main.add(timer, forMode: .common)
+        lidTimer = timer
     }
 
     private func sampleLid() {
@@ -373,12 +389,13 @@ final class LidSessions {
                 _ = power.cancelWake()
             }
             optionHeldUntil = nil
+            scheduleLidTimer()
             refresh()
             devices.lidChanged(closed: actual, armed: app?.sleepDisabled == true)
         } else if !closed {
             let flags = NSEvent.modifierFlags.intersection([.option, .control, .shift, .command])
             if flags == .option, defaults.bool(forKey: "optionClose"), let app,
-               app.permissionInstalled, !app.resumePending, !app.heatProtection || app.tooHotReason() == nil {
+               app.permissionInstalled, !app.resumePending, !app.heatProtection || app.tooHotNow() == nil {
                 let starting = optionHeldUntil == nil
                 optionHeldUntil = now.addingTimeInterval(0.8)
                 if starting { refresh() }
@@ -626,6 +643,7 @@ final class LidSessions {
 
     func settingsChanged() {
         powerSettingsAt = .distantPast
+        scheduleLidTimer()
         if !defaults.bool(forKey: "sleepUntilReset") { _ = power.cancelWake() }
         observe()
         refresh()
@@ -746,6 +764,7 @@ final class LidSessions {
         lidTimer?.invalidate()
         lidNotifications = nil
         observerTimer?.invalidate()
+        queue.sync { activity.finish() }
         workspaceObservers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         if let app, app.sleepDisabled, defaults.bool(forKey: Self.ownedKey) {
             _ = applyClosedHold(false, interactive: false)

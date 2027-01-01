@@ -4,18 +4,25 @@ import Foundation
 enum AgentActivityTests {
     static func main() {
         do {
-            try tracksOverlappingCodexTurns()
-            try holdsForCodexChildUntilItsOwnCompletion()
-            try keepsNestedClaudeAgentsAndJobsIndependent()
-            try reportsConfirmedWaitingAndRateLimits()
-            try handlesPartialWritesAndRestart()
-            try keepsKnownWorkWhenCompletionIsMissing()
-            try usesOnlyConfirmedCodexQuotaAndResumeIdentity()
-            try keepsAnUncertainRolloutUnreliableUntilTerminalEvidence()
-            try resolvesChildEvidenceAcrossRetention()
-            try detectsAnInPlaceRewrite()
-            try detectsProgressWhenStartingMidTurn()
-            print("11 agent activity tests passed")
+            // Walking through the folders, and with macOS telling what changes in them.
+            for watches in [false, true] {
+                Fixture.watches = watches
+                try tracksOverlappingCodexTurns()
+                try holdsForCodexChildUntilItsOwnCompletion()
+                try keepsNestedClaudeAgentsAndJobsIndependent()
+                try reportsConfirmedWaitingAndRateLimits()
+                try handlesPartialWritesAndRestart()
+                try keepsKnownWorkWhenCompletionIsMissing()
+                try usesOnlyConfirmedCodexQuotaAndResumeIdentity()
+                try keepsAnUncertainRolloutUnreliableUntilTerminalEvidence()
+                try resolvesChildEvidenceAcrossRetention()
+                try detectsAnInPlaceRewrite()
+                try detectsProgressWhenStartingMidTurn()
+            }
+            try seesWhatWalkingSees()
+            try savesSeldomAndBeforeQuitting()
+            try answersChangeWithTime()
+            print("25 agent activity tests passed")
         } catch {
             FileHandle.standardError.write(Data("Agent activity test failed: \(error)\n".utf8))
             exit(1)
@@ -227,6 +234,104 @@ enum AgentActivityTests {
         try expect(f.monitor.scan(now: f.now).runs.count(of: .unknown) == 1, "A recently observed run becomes uncertain when its journal disappears")
     }
 
+    /// Whatever happens in the folders, both ways must give the same answer.
+    static func seesWhatWalkingSees() throws {
+        Fixture.watches = true
+        let f = try Fixture(), files = FileManager.default
+        let walking = AgentActivityMonitor(claudeProjects: f.claudeRoot, codexSessions: f.codexRoot)
+        func same(_ step: String, runs: Int? = nil, after seconds: TimeInterval = 0) throws {
+            Fixture.settle()
+            let now = f.now.addingTimeInterval(seconds), a = f.monitor.scan(now: now), b = walking.scan(now: now)
+            try expect(a.runs == b.runs && a.reliable == b.reliable, step + ": \(a.runs.count) and \(b.runs.count) runs")
+            if let runs { try expect(a.runs.count == runs, step + ": \(a.runs.count) runs") }
+        }
+        try same("empty folders", runs: 0)
+        try f.write([claude("user", second: 1)], to: f.claudePath("one"))
+        try same("a new journal in a new folder", runs: 1)
+
+        // Open for as long as the agent works. macOS says nothing about it until it is closed.
+        let open = try FileHandle(forWritingTo: f.claudePath("one"))
+        try open.seekToEnd()
+        try open.write(contentsOf: Data((claude("assistant", reason: "end_turn", second: 2) + "\n").utf8))
+        try f.touch(f.claudePath("one"))
+        try same("a journal that stays open")
+        try expect(f.monitor.scan(now: f.now).runs.count(of: .finished) == 1, "What is written to an open journal counts at once")
+        try open.close()
+
+        // Written elsewhere and then put into place, so that no file in it is announced.
+        let outside = f.directory.appendingPathComponent("outside")
+        try f.write([claude("user", second: 3)], to: outside.appendingPathComponent("deep/two.jsonl"))
+        try files.moveItem(at: outside, to: f.claudeRoot.appendingPathComponent("moved"))
+        try same("a folder that moved in", runs: 2)
+        try files.moveItem(at: f.claudeRoot.appendingPathComponent("moved"), to: f.claudeRoot.appendingPathComponent("renamed"))
+        try same("a folder with another name", runs: 2)
+
+        try f.write([claude("user", second: 3)], to: f.claudeRoot.appendingPathComponent("project/.hidden.jsonl"))
+        try f.write([claude("user", second: 3)], to: f.claudeRoot.appendingPathComponent(".secret/three.jsonl"))
+        try files.createSymbolicLink(at: f.claudeRoot.appendingPathComponent("project/link.jsonl"), withDestinationURL: f.claudePath("one"))
+        try f.write(["text"], to: f.claudeRoot.appendingPathComponent("project/notes.txt"))
+        try same("hidden files, links and other files", runs: 2)
+
+        try files.removeItem(at: f.claudeRoot.appendingPathComponent("renamed"))
+        try same("a folder that is gone")
+        // Nobody has written to it for more than a day, and then somebody does.
+        let old = f.claudePath("old")
+        try f.write([claude("user", second: 1)], to: old)
+        try files.setAttributes([.modificationDate: f.now.addingTimeInterval(-200_000)], ofItemAtPath: old.path)
+        try same("an old journal")
+        let reopened = try FileHandle(forWritingTo: old)
+        try reopened.seekToEnd()
+        try reopened.write(contentsOf: Data((claude("user", second: 8) + "\n").utf8))
+        try f.touch(old)
+        try same("an old journal that is used again", after: JournalIndex.oldInterval + 1)
+        try reopened.close()
+
+        try files.removeItem(at: f.codexRoot)
+        try same("one provider is gone")
+        try f.codex("late", [codexEvent("task_started", "turn", second: 5)])
+        try same("and comes back")
+        try expect(f.monitor.scan(now: f.now).runs.contains { $0.provider == "Codex" && $0.state == .running }, "A provider that is installed later is seen")
+        try files.removeItem(at: f.claudeRoot)
+        try Data().write(to: f.claudeRoot)
+        try same("a file where the folder was")
+        try expect(!f.monitor.scan(now: f.now).reliable, "A file is no folder to rely on")
+    }
+
+    static func savesSeldomAndBeforeQuitting() throws {
+        let f = try Fixture()
+        let monitor = AgentActivityMonitor(claudeProjects: f.claudeRoot, codexSessions: f.codexRoot, checkpoint: f.checkpoint, checkpointInterval: 30)
+        func saved() throws -> String { try String(contentsOf: f.checkpoint, encoding: .utf8) }
+        try f.write([claude("user", second: 1)], to: f.claudePath("one"))
+        _ = monitor.scan(now: f.now)
+        let first = try saved()
+        try expect(first.contains("claude:one"), "The first answer is kept at once")
+        try f.write([claude("user", second: 2)], to: f.claudePath("two"))
+        _ = monitor.scan(now: f.now.addingTimeInterval(3))
+        try expect(try saved() == first, "A few seconds later nothing is written")
+        _ = monitor.scan(now: f.now.addingTimeInterval(31))
+        try expect(try saved().contains("claude:two"), "Half a minute later it is, although nothing else has changed")
+        try f.write([claude("user", second: 3)], to: f.claudePath("three"))
+        _ = monitor.scan(now: f.now.addingTimeInterval(34))
+        monitor.finish()
+        try expect(try saved().contains("claude:three"), "Quitting loses nothing")
+    }
+
+    /// The same files, and the same answer, until the time changes it.
+    static func answersChangeWithTime() throws {
+        Fixture.watches = true
+        let f = try Fixture()
+        try f.write([claude("user", second: 1)], to: f.claudePath("one"))
+        try f.write([claude("assistant", reason: "end_turn", second: 1)], to: f.claudePath("two"))
+        let begun = ISO8601DateFormatter().date(from: "2026-12-02T01:00:01Z")!
+        func counts(_ seconds: TimeInterval) -> [Int] {
+            let runs = f.monitor.scan(now: begun.addingTimeInterval(seconds)).runs
+            return [runs.count(of: .running), runs.count(of: .unknown), runs.count(of: .finished)]
+        }
+        for (seconds, expected) in [(8.0, [1, 0, 1]), (1_799, [1, 0, 1]), (1_800, [0, 1, 1]), (3_600, [0, 1, 1]), (3_601, [0, 1, 0])] {
+            try expect(counts(seconds) == expected, "After \(seconds) s: \(counts(seconds))")
+        }
+    }
+
     static func expect(_ value: Bool, _ failure: String) throws {
         if !value { throw TestFailure(failure) }
     }
@@ -261,7 +366,10 @@ private final class Fixture {
     var claudeRoot: URL { directory.appendingPathComponent("claude", isDirectory: true) }
     var codexRoot: URL { directory.appendingPathComponent("codex", isDirectory: true) }
     var checkpoint: URL { directory.appendingPathComponent("activity.json") }
-    lazy var monitor = AgentActivityMonitor(claudeProjects: claudeRoot, codexSessions: codexRoot, checkpoint: checkpoint)
+    static var watches = false
+    /// Until what was written has arrived at the service that tells about it.
+    static func settle() { if watches { Thread.sleep(forTimeInterval: 0.12) } }
+    lazy var monitor = AgentActivityMonitor(claudeProjects: claudeRoot, codexSessions: codexRoot, checkpoint: checkpoint, watches: Self.watches)
 
     init() throws {
         try FileManager.default.createDirectory(at: claudeRoot, withIntermediateDirectories: true)
@@ -302,7 +410,8 @@ private final class Fixture {
         try touch(url)
     }
 
-    private func touch(_ url: URL) throws {
+    func touch(_ url: URL) throws {
         try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: url.path)
+        Self.settle()
     }
 }
