@@ -83,7 +83,7 @@ final class LidSessions {
 
     var openLidHold: Bool { decision.idleHold }
     var displayHold: Bool {
-        !closed || (defaults.bool(forKey: "agentScreen") && DeviceModules.agentScreenAvailable)
+        AwakePolicy.allowsDisplayHold(closed: closed, lockOnLidAction: defaults.bool(forKey: "passwordAfterClose"))
     }
     var isArmed: Bool { policy.mode != nil || decision.closedHold || app?.sleepDisabled == true }
     var upcomingSleep: Date? { policy.sleepAt ?? policy.completionAt }

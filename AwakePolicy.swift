@@ -46,6 +46,10 @@ struct AwakeDecision {
 }
 
 struct AwakePolicy {
+    static func allowsDisplayHold(closed: Bool, lockOnLidAction: Bool) -> Bool {
+        !closed || !lockOnLidAction
+    }
+
     var batteryBudget: Int?
     static let defaultLowBatteryLimit = 15
     var lowBatteryLimit = Self.defaultLowBatteryLimit

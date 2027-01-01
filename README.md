@@ -123,7 +123,7 @@ Under **Settings → Automation**, import a JSON rule, preview it, and enable it
 
 **Menu bar controls.** Start and end lid-closed sessions from the panel. A one-time setup gives LidAwake permission to control lid sleep.
 
-**Prevents idle sleep too.** While LidAwake is on, it adds an idle sleep assertion similar to `caffeinate -i`. With the lid open, *Keep Screen On While Awake* also prevents display sleep.
+**Prevents idle sleep too.** While LidAwake is on, it adds an idle sleep assertion similar to `caffeinate -i`. *Keep display on while awake* also prevents idle display sleep, including during lid-closed sessions. The optional lid lock setting takes priority when the lid is closed.
 
 **Heat Protection.** On by default and can be turned off from the menu. LidAwake pauses when any of these happens:
 

@@ -84,7 +84,7 @@ private struct SettingsGroup: Identifiable {
                 .init("Startup and display", [
                     .init("openAtLogin", "Open at login"),
                     .init("keepScreenOn", "Keep display on while awake",
-                          detail: "Applies when the lid is open.")
+                          detail: "Prevents display sleep during awake sessions. The lid lock setting takes priority.")
                 ]),
                 .init("Lid controls", [
                     .init("preferredMode", "Preferred session mode", .sessionMode,

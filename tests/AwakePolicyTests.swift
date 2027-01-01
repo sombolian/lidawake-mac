@@ -15,10 +15,11 @@ struct AwakePolicyTests {
         batteryBudgetAccumulatesAcrossCharging()
         manualDisarmSuppressesCurrentTriggers()
         timerDoesNotBypassPowerState()
+        closedLidKeepsDisplayAssertionUnlessLidLockIsEnabled()
         lowBatteryReleasesOnPowerRecovery()
         lowBatteryPauseIsTemporaryAndExplained()
         powerRecoveryRespectsDeliberateStops()
-        print("13 awake policy checks passed")
+        print("14 awake policy checks passed")
     }
 
     static func input(_ seconds: TimeInterval, closed: Bool = true, onAC: Bool = true,
@@ -185,5 +186,13 @@ struct AwakePolicyTests {
         precondition(!policy.update(input(10, closed: true)).idleHold)
         policy.sleepAt = start.addingTimeInterval(45)
         precondition(policy.update(input(45, closed: false)).sleepReason == .timer)
+    }
+
+    static func closedLidKeepsDisplayAssertionUnlessLidLockIsEnabled() {
+        precondition(AwakePolicy.allowsDisplayHold(closed: false, lockOnLidAction: false))
+        precondition(AwakePolicy.allowsDisplayHold(closed: true, lockOnLidAction: false),
+                     "Closing the lid must not drop the display assertion during an awake session")
+        precondition(!AwakePolicy.allowsDisplayHold(closed: true, lockOnLidAction: true))
+        precondition(AwakePolicy.allowsDisplayHold(closed: false, lockOnLidAction: true))
     }
 }
